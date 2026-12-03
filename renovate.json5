@@ -1,0 +1,15 @@
+// The org preset plus only what is true of this repo. Never repeat a preset
+// setting here: a copy stops following the preset. Delete examples you do not use.
+// This is the only Renovate config; a second copy elsewhere is never read.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["github>dodi-smart/.github"],
+  // Overrides the preset's develop: zavet is single-channel, main is both the
+  // default and the release branch (CONTRIBUTING.md, the marketplace source has
+  // no ref), so dependency PRs target main. Deleting this sends them to a
+  // develop branch that does not exist.
+  baseBranchPatterns: ["main"],
+  // Lockfile refresh, as its own PR. Repo-level because only a repo with a
+  // lockfile has anything to refresh.
+  lockFileMaintenance: { enabled: true },
+}

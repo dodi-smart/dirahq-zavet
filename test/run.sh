@@ -2031,8 +2031,7 @@ spec-source: superpowers
   spec-source: superpowers indented
 EOF
 mkdir -p "$R/openspec/changes" "$R/specs"
-assert_eq "spec-source rows: ok kinds, deduped, globs kept" "openspec	openspec	
-speckit	specs	src/** docs/**" "$(cd "$R" && sh "$Z" spec-sources | awk -F '\t' '$1 == "source" { print $2 "\t" $3 "\t" $6 }')"
+assert_eq "spec-source rows: ok kinds, deduped, globs kept" "$(printf 'openspec\topenspec\t\nspeckit\tspecs\tsrc/** docs/**')" "$(cd "$R" && sh "$Z" spec-sources | awk -F '\t' '$1 == "source" { print $2 "\t" $3 "\t" $6 }')"
 assert_has "unknown kind is reported" "$(cd "$R" && sh "$Z" spec-sources)" "source-unknown-kind	kiro	.kiro"
 assert_has "a root escaping the repo is reported" "$(cd "$R" && sh "$Z" spec-sources)" "source-invalid-root	bmad	../outside"
 assert_has "a glob character in a root is reported" "$(cd "$R" && sh "$Z" spec-sources)" "source-invalid-root	openspec	open*spec"

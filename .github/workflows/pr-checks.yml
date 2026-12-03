@@ -1,0 +1,121 @@
+# Thin caller, copy to <repo>/.github/workflows/pr-checks.yml
+#
+# Replaces a hand-written ci.yml / pr-checks.yml. Lint and typecheck run on the
+# small pool, tests and build on the large one.
+#
+# `concurrency` is set HERE, in the caller, because only the caller knows the
+# pull request a run belongs to. Do not drop it: without it every push runs a
+# full build to completion instead of cancelling the superseded one.
+#
+# Do NOT add `paths-ignore` here. The shared workflow already skips the real
+# jobs on a docs-only change itself (`docs-only-paths` input, default Markdown
+# and `docs/**`) but still runs its summary job, so the required status check
+# is created either way. A caller-side `paths-ignore` would skip that summary
+# job too, on a docs-only PR — leaving a required check waiting forever.
+#
+# `push` seeds the caches: only a run on the default branch saves the Actions
+# cache (Gradle, Kotlin/Native, Next.js) that pull requests restore. The job's
+# `if:` keeps only the repo's default branch, read from the event, so this file
+# is the same in every repo.
+name: PR Checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+# A newer commit on the same pull request cancels the older run. Push and
+# dispatch runs queue per branch and always finish, so each saves its cache, and
+# a burst of merges holds one running and one queued run, not a runner each.
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    # Only a pull_request carries a draft flag. workflow_dispatch and push have
+    # none, so a bare draft gate evaluates null == false -> FALSE and those runs
+    # silently do nothing. Keep both arms together. The first clause drops a
+    # push to the branch that is not the default.
+    if: >-
+      (github.event_name != 'push' || github.ref_name == github.event.repository.default_branch)
+      && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    uses: dodi-smart/.github/.github/workflows/pr-checks.yml@v1
+    secrets: inherit
+    # A called job can only ask for what the calling job grants. The opt-in
+    # `zavet` and `react-doctor` jobs comment on the pull request, and
+    # react-doctor also writes a commit status; without these grants they fail
+    # at startup. Keep the block even while both stay commented out below.
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    with:
+      # Pure POSIX sh + markdown plugin: no toolchain, so every conventional
+      # command is empty. bun.lock is release tooling only. One lane: a second
+      # one would be another fresh checkout of the same tree for nothing.
+      stack: none
+      single-job: true
+      # The whole suite (dash + gawk here; the macOS job below is the BSD awk +
+      # /bin/sh leg), the two generated-copy drift gates (.agents/skills/ against
+      # commands/ + skills/, the vendored dialect MANIFEST against itself and
+      # against dirahq-cli's develop copy over raw.githubusercontent.com: no API
+      # quota, no token), then the plugin manifests: both parse, and plugin.json's
+      # version is the latest v* tag reachable from HEAD. The lane checkout is
+      # shallow, so the tag check first fetches commits and tags, no trees or blobs.
+      test: >-
+        sh test/run.sh
+        && sh scripts/gen-adapters.sh --check
+        && sh test/sync-check.sh
+        && curl -fsSL --max-time 30 --retry 2 https://raw.githubusercontent.com/dodi-smart/dirahq-cli/develop/cli/core/testdata/zavet-dialect/MANIFEST -o "$RUNNER_TEMP/canonical-manifest"
+        && diff -u "$RUNNER_TEMP/canonical-manifest" test/fixtures/dialect/MANIFEST
+        && jq empty .claude-plugin/plugin.json .claude-plugin/marketplace.json
+        && { [ ! -f "$(git rev-parse --git-dir)/shallow" ] || git fetch -q --filter=tree:0 --unshallow --tags origin; }
+        && tag=$(git tag --list 'v*' --merged HEAD | sort -V | tail -n 1)
+        && version=$(jq -r .version .claude-plugin/plugin.json)
+        && { [ -z "$tag" ] || [ "${tag#v}" = "$version" ] || { echo "::error::plugin.json version $version does not match the latest tag $tag"; false; }; }
+      # commands/*.md, skills/**/SKILL.md and templates/*.md are shipped product,
+      # not docs: a change to them must still run the adapters drift gate. Only
+      # the prose files that nothing reads are docs-only.
+      docs-only-paths: |
+        README.md
+        CONTRIBUTING.md
+        CODE_OF_CONDUCT.md
+        CHANGELOG.md
+        SECURITY.md
+        AGENTS.md
+        .github/ISSUE_TEMPLATE/**
+        .github/PULL_REQUEST_TEMPLATE.md
+      #
+      # Git-hook checks from hk.pkl, with tools installed from mise.toml. This is
+      # also where shellcheck runs (it finds bin/zavet by its shebang), clean at
+      # info level (AGENTS.md).
+      hk: true
+      # commitlint.config.mjs holds this repo's scope enum (the release map).
+      commitlint: ${{ github.event_name == 'pull_request' }}   # a dispatch has no PR to lint
+      commitlint-config: commitlint.config.mjs
+      dependency-check: true
+      dependency-check-fail-on: high
+
+  # The macOS leg is load-bearing: it runs the real BSD awk and Apple's /bin/sh
+  # the plugin targets, and together with the Linux lane above it IS the
+  # portability test for the frontmatter dialect. The shared workflow has no
+  # macOS lane for a non-Apple stack, so it stays here. Not on push: it has no
+  # cache to seed, and the PR head already ran it.
+  macos:
+    name: sh tests (macOS)
+    if: >-
+      github.event_name != 'push'
+      && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: run test suite
+        run: sh test/run.sh

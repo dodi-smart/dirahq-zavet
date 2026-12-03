@@ -1,7 +1,7 @@
-// Commitlint config (ESM .mjs so the commitlint-github-action accepts it and we
-// can express a function-based `ignores`).
+// Commitlint config (ESM, so `ignores` can be a function).
 //
-// Conventional Commits, enforced by the `commit-lint` CI job. The rules mirror
+// Conventional Commits, enforced by the commitlint step of
+// the shared PR Checks workflow (`.github/workflows/pr-checks.yml`). The rules mirror
 // the documented policy in CONTRIBUTING.md: a fixed type list, a mandatory
 // scope from the release-mapped set, and ≤180-char lines.
 //

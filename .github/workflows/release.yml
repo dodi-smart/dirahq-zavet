@@ -1,41 +1,162 @@
+# Thin caller, copy to <repo>/.github/workflows/release.yml
 name: Release
-
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
-permissions:
-  contents: write
-  issues: write
-
-# Never cancel an in-flight release — a half-pushed tag/version commit is worse
-# than waiting. Releases for different refs are still isolated.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: false     # a half-applied release is worse than a late one
 
 jobs:
   release:
-    name: Release plugin
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]') }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
-      # Pure sh + markdown plugin: no Rust toolchain, no mise, no cargo-edit.
-      # The only tooling this release needs is bun/node for semantic-release.
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - name: Install release tooling
-        run: bun install --frozen-lockfile
-      - name: Release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bunx semantic-release --extends ./.releaserc.js
+    uses: dodi-smart/.github/.github/workflows/release.yml@v1
+    secrets: inherit
+    # The union of what the called workflow requests. A caller has to grant it or
+    # the run fails at startup; add to this block when the shared workflow adds a
+    # permission.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    with:
+      # Single channel: main is the only release branch (CONTRIBUTING.md: the
+      # marketplace source has no ref), so there is no develop to back-merge
+      # into. .releaserc.js is the repo's own: it bumps .claude-plugin/plugin.json
+      # through scripts/set-version.sh, which the shared config does not do.
+      stack: bun
+      release-command: bunx semantic-release --extends ./.releaserc.js
+      shared-config: false
+      backmerge: false
+      sbom: true
+
+  # -----------------------------------------------------------------------
+  # Deploy after release — uncomment and adapt. Needs the release job's
+  # `released` / `version` / `tag` / `tags` outputs (workflow_call outputs on
+  # the shared release.yml@v1). Where a shared deploy workflow exists, call it
+  # instead of writing an inline job: see android-deploy below.
+  #
+  # WHY a chained job instead of `on: push: tags:` or `on: release: published`:
+  # semantic-release pushes its tag and GitHub Release with the org App's
+  # token (the bypass actor on the org rulesets — GITHUB_TOKEN is not one, so
+  # its push is rejected). App-authored events DO retrigger workflows, but the
+  # tagged commit carries [skip ci], which skips every push-triggered workflow
+  # for it, and a `release: published` run cannot tell a real release from a
+  # no-op re-run and has no released/tag outputs to gate on. A
+  # `workflow_run` on the Release workflow's completion gets around that, but
+  # it fires on every completion, released or not, so it deploys on a no-op
+  # release run too. A job in THIS SAME caller workflow, gated on the release
+  # job's own output, is the only path that is both retriggered reliably and
+  # only on an actual new version.
+  #
+  # WHY checkout the tag, not github.sha: @semantic-release/git pushes the
+  # release commit (version bump, changelog) with [skip ci] AFTER the
+  # triggering push, so the tag points one commit ahead of github.sha. Building
+  # github.sha ships the pre-bump tree under the post-bump version number.
+  #
+  # WHY `!contains(tag, '-')`: a prerelease tag on develop (e.g. v1.5.0-staging.1)
+  # should not run whatever this job does if it is a production-only deploy —
+  # drop that clause, or gate on `needs.release.outputs.channel` instead, for a
+  # repo that deploys staging too.
+  # deploy:
+  #   needs: release
+  #   if: |
+  #     needs.release.outputs.released == 'true' &&
+  #     github.ref == 'refs/heads/main' &&
+  #     !contains(needs.release.outputs.tag, '-')
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 15
+  #   concurrency:
+  #     group: release-${{ github.ref }}
+  #     cancel-in-progress: false
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #       with:
+  #         ref: ${{ needs.release.outputs.tag }}
+  #         fetch-depth: 0   # only needed with the relevance gate below
+  #
+  #     # --- Optional relevance gate ----------------------------------------
+  #     # Skip the deploy when the released range never touched what this job
+  #     # ships (task source, deploy config, dependency set). Diff against the
+  #     # previous stable tag, not the previous commit: prereleases and no-op
+  #     # pushes sit in between. Check package.json SEPARATELY and ignore its
+  #     # version line — the release commit always bumps it, so listing
+  #     # package.json as a plain pathspec makes the gate always pass.
+  #     # Guard every later step with `if: steps.relevant.outputs.changed == 'true'`.
+  #     - id: relevant
+  #       run: |
+  #         set -euo pipefail
+  #         tag='${{ needs.release.outputs.tag }}'
+  #         prev=$(git tag --list 'v*' | grep -v -- - | grep -Fxv "$tag" | sort -V | tail -n1 || true)
+  #         if [ -z "$prev" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+  #         files=$(git diff --name-only "$prev..$tag" -- 'src/trigger' 'trigger.config.ts' 'bun.lock')
+  #         pkg=$(git diff "$prev..$tag" -- package.json | grep -E '^[+-][^+-]' | grep -v '"version":' || true)
+  #         { [ -n "$files" ] || [ -n "$pkg" ]; } && echo "changed=true" >> "$GITHUB_OUTPUT" \
+  #           || echo "changed=false" >> "$GITHUB_OUTPUT"
+  #
+  #     # --- Trigger.dev recipe -------------------------------------------
+  #     # Secrets are handled by fnox: one CI secret, FNOX_AGE_KEY, decrypts
+  #     # the rest. Nothing else needs to be a GitHub secret.
+  #     - uses: jdx/mise-action@v4
+  #     - run: bun install --frozen-lockfile
+  #     - uses: docker/setup-buildx-action@v4
+  #     - env:
+  #         FNOX_AGE_KEY: ${{ secrets.FNOX_AGE_KEY }}
+  #       run: |
+  #         set -euo pipefail
+  #         fnox exec -P production -- docker login <a self-hosted registry>
+  #         fnox exec -P production -- npx trigger.dev@4 deploy
+  #
+  #     # --- Generic recipe -------------------------------------------------
+  #     # - run: ./deploy.sh "${{ needs.release.outputs.version }}"
+  #
+  # Keep the OLD push-triggered deploy workflow too, but make it
+  # workflow_dispatch-only: a manual fallback for the rare release that needs
+  # a hand-run redeploy without cutting a new version. Give it the SAME
+  # concurrency group (release-${{ github.ref }}) as this workflow, or a manual
+  # run and an in-flight release can deploy two different trees at once.
+
+  # --- Android: sign the APK, attach it to the Release, send it to testers --
+  # The shared android-deploy.yml; its README section lists every input.
+  # android-deploy:
+  #   needs: release
+  #   if: ${{ !cancelled() && needs.release.outputs.released == 'true' && github.ref == 'refs/heads/main' && !contains(needs.release.outputs.tag, '-') }}
+  #   uses: dodi-smart/.github/.github/workflows/android-deploy.yml@v1
+  #   permissions:
+  #     contents: write    # gh release upload
+  #   with:
+  #     tag: ${{ needs.release.outputs.tag }}
+  #     op-keystore: op://<vault>/<item>/keystore.jks
+  #     op-store-password: op://<vault>/<item>/store-password
+  #     op-key-alias: op://<vault>/<item>/key-alias
+  #     op-key-password: op://<vault>/<item>/key-password
+  #     op-firebase-credentials: op://<vault>/<item>/firebase-service-account.json
+  #     firebase-app-id: ${{ vars.FIREBASE_APP_ID }}
+  #     firebase-groups: testers
+  #     # gradle-task: assembleRelease   # the default
+  #     # env: |                         # build-time values, visible in logs
+  #     #   API_URL=https://<host>
+  #   secrets:
+  #     OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+  #     GH_APP_CLIENT_ID: ${{ secrets.GH_APP_CLIENT_ID }}
+  #     GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+
+  # --- Tell the release watcher, last ---------------------------------------
+  # Once every job that delivers the release has finished (an upload, a deploy, a
+  # store build), the org's release watcher checks this repo within minutes:
+  # did the release reach its users? Add every other job to `needs`. It runs
+  # even when one of them failed, because that is what the watcher is for. It
+  # never fails the run; without the org variable RELEASE_WATCH_REPO it does
+  # nothing. It needs dodi-smart/.github with release-completed.yml released
+  # in v1: before that, the reference fails the whole workflow at startup.
+  release-completed:
+    needs: [release]            # add every other job: [release, android-deploy, ...]
+    if: ${{ !cancelled() }}
+    uses: dodi-smart/.github/.github/workflows/release-completed.yml@v1
+    permissions: {}
+    with:
+      released: ${{ needs.release.outputs.released }}
+    secrets:
+      GH_APP_CLIENT_ID: ${{ secrets.GH_APP_CLIENT_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
