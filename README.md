@@ -1,5 +1,9 @@
 # Zavet
 
+<!-- dodi-badges:start -->
+[![standards v1](https://img.shields.io/badge/standards-v1-0969da)](https://github.com/dodi-smart/.github#the-badge-that-brought-you-here) [![CRA gap](https://img.shields.io/badge/CRA-gap-cf222e)](https://github.com/dodi-smart/.github#the-badge-that-brought-you-here) [![autonomy L0](https://img.shields.io/badge/autonomy-L0-6e7781)](https://github.com/dodi-smart/.github#the-badge-that-brought-you-here)
+<!-- dodi-badges:end -->
+
 **Repo-local knowledge layer for AI-assisted development.** Zavet captures the
 *reasoning* behind your code — as a byproduct of agent work, not a
 documentation chore — and mechanically stops agents (and humans) from

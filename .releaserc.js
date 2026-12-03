@@ -73,7 +73,7 @@ const config = {
     ],
     [
       "@semantic-release/github",
-      { successComment: false, releasedLabels: false, assets: [] },
+      { successComment: false, releasedLabels: ["release:prod"], assets: [] },
     ],
   ],
 };

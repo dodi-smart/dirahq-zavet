@@ -1,0 +1,58 @@
+# Thin caller, copy to <repo>/.github/workflows/deps-verify.yml
+#
+# Set `stack` and, if the repo's commands differ from that stack's conventions,
+# override them. There is no longer a template per stack: the previous Gradle
+# variant had a specific product's task name baked into it, which is exactly the
+# failure a copied template invites.
+#
+#   "@stack" (the default) = this stack's conventional command
+#   ""                     = this repo has no such step
+name: Dependency Verification
+on:
+  # `labeled` is the manual re-run: apply `agent:review` to a Renovate PR. Do
+  # NOT close/reopen one, Renovate reads a closed PR as "don't want this update".
+  # No `opened`/`synchronize`: that run starts beside PR Checks and finds no
+  # verdict yet. Only a repo that builds here instead (no PR Checks caller, or
+  # `ci-workflow: ""`) adds `opened, synchronize, reopened` back.
+  pull_request:
+    types: [labeled]
+  # PR Checks finishing starts verification with its verdict ready, so no job
+  # holds a runner while CI runs. `workflows:` must match the PR Checks caller's
+  # `name:`; `branches:` keeps human PRs from creating runs at all.
+  workflow_run:
+    workflows: [PR Checks]
+    types: [completed]
+    branches: ['renovate/**', 'dependabot/**']
+jobs:
+  verify:
+    # Cheap pre-filter; the shared workflow gates again.
+    if: >-
+      (github.event_name == 'pull_request'
+        && contains(fromJson('["renovate[bot]","app/renovate","dependabot[bot]"]'), github.event.pull_request.user.login)
+        && (github.event.action != 'labeled' || github.event.label.name == 'agent:review'))
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request'
+        && !contains(fromJson('["cancelled","skipped"]'), github.event.workflow_run.conclusion))
+    uses: dodi-smart/.github/.github/workflows/deps-verify.yml@v1
+    secrets: inherit
+    # The union of what the called workflow's jobs request. A caller has to grant
+    # every one of them or the run fails at startup; add to this block when the
+    # shared workflow adds a permission.
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+      id-token: write
+    with:
+      # bun.lock holds only the release and commit-lint tooling; the plugin
+      # itself has no dependencies. So a dependency PR is verified by
+      # installing that tooling, loading the commitlint config through it, and
+      # importing every plugin .releaserc.js names (no token, no network). The
+      # sh suite runs in PR Checks, whose verdict this reads.
+      stack: bun
+      typecheck: ""
+      build: ""
+      test: >-
+        echo 'chore(deps): verify the commitlint toolchain loads'
+        | bunx commitlint --config commitlint.config.mjs
+        && bun -e 'for (const p of require("./.releaserc.js").plugins) await import(Array.isArray(p) ? p[0] : p)'

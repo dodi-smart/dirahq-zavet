@@ -1,0 +1,103 @@
+{
+  "$comment": "Managed by dev-standards (repo-triage-setup). Fleet sync re-renders the rendered files; edit a caller's with: block to change its inputs, or set \"mode\": \"local\" on an entry to stop managing that file.",
+  "channel": "v1",
+  "files": {
+    ".commitlintrc.json": {
+      "kind": "rendered",
+      "mode": "local",
+      "sha256": null,
+      "template": "commitlintrc.json",
+      "version": null
+    },
+    ".github/jactionlint.yaml": {
+      "kind": "rendered",
+      "sha256": "59c270f9707aaedb06f50e7c9d8bad3839e90c23639808267ef30909a724e63c",
+      "template": "jactionlint.yaml",
+      "version": "1.60.0"
+    },
+    ".github/workflows/agents.yml": {
+      "kind": "rendered",
+      "sha256": "80f166854d85daf5922c53088c4590ad68539f17269800830b9743ae7fb17ec1",
+      "template": "workflows/agents.yml",
+      "version": "1.60.0"
+    },
+    ".github/workflows/deps-automerge.yml": {
+      "kind": "rendered",
+      "sha256": "86e958e1851f4bf3ee714d3cffbcedcfd78e2472920d4be8a6222c8b4882f9ab",
+      "template": "workflows/deps-automerge.yml",
+      "version": "1.60.0"
+    },
+    ".github/workflows/deps-verify.yml": {
+      "kind": "rendered",
+      "sha256": "9697bced8ecf64ac210f092632ba56f773eb359d247557dafdb2c03e2ea1ef0e",
+      "template": "workflows/deps-verify.yml",
+      "version": "1.60.0"
+    },
+    ".github/workflows/pr-checks.yml": {
+      "kind": "rendered",
+      "sha256": "866f910f8f1c6a7ab9b1b95b7de84bec78c5f75523d220af742ca0d257969820",
+      "template": "workflows/pr-checks.yml",
+      "version": "1.60.0"
+    },
+    ".github/workflows/pr-review.yml": {
+      "kind": "rendered",
+      "sha256": "de4ca62aac0ceecdacc60bc0745431ee3698eb7f7df71cf9fab6163236aad8cb",
+      "template": "workflows/pr-review.yml",
+      "version": "1.60.0"
+    },
+    ".github/workflows/release.yml": {
+      "kind": "rendered",
+      "sha256": "d472cc04bd0d2ffed03a23b5f63e1c91416b238bfe609019d85da4664952a018",
+      "template": "workflows/release.yml",
+      "version": "1.60.0"
+    },
+    ".gitleaks.toml": {
+      "kind": "seeded",
+      "sha256": "3fb2f53c692984427e4879137fcaa6ed04c80047aaab88bdb69715ad8e4fdac5",
+      "template": "gitleaks.toml",
+      "version": "1.60.0"
+    },
+    "SECURITY.md": {
+      "kind": "filled",
+      "sha256": "606f1374eaa8677039e800c78837e860291c41144c5158a9177d530027b095c5",
+      "template": "cra:SECURITY.template.md",
+      "version": "1.60.0"
+    },
+    "hk.pkl": {
+      "kind": "seeded",
+      "sha256": "86c5bba281f49c8df05775b87567bcb05275afd03e23bb282e43a0221d4b44e4",
+      "template": "hk.pkl",
+      "version": "1.60.0"
+    },
+    "mise.toml": {
+      "kind": "seeded",
+      "sha256": "a30e412c235f04ffff0696f4f024bacf5d401cb02e1c6272230c3ac2dba1da7d",
+      "template": "mise.toml",
+      "version": "1.60.0"
+    },
+    "renovate.json5": {
+      "kind": "seeded",
+      "sha256": "e98215d873ab25cb4872919b9efd67891d43e53ba351ee554a5acb402a2839b0",
+      "template": "renovate.json5",
+      "version": "1.60.0"
+    },
+    "typos.toml": {
+      "kind": "seeded",
+      "sha256": "753d0ed1676c12bb211611937ee7a4e48ad841a40ae5eceb1932c2bbba818694",
+      "template": "typos.toml",
+      "version": "1.60.0"
+    }
+  },
+  "opt-ins": {
+    "commitlint": true,
+    "coverage": "none",
+    "hk": true,
+    "react-doctor": false,
+    "release": true,
+    "worktree-backend": "none",
+    "zavet": false
+  },
+  "schema": 1,
+  "stack": "none",
+  "version": "1.60.0"
+}

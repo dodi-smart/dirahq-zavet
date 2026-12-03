@@ -1,0 +1,83 @@
+# Areas for dodi-smart/dirahq-zavet
+#
+# `area:` is the ONE repo-specific label namespace. Each area lists the paths
+# that DEFINE it, so a triage agent maps a changed file to an area
+# deterministically instead of guessing. Names and descriptions must stay in
+# sync with `gh label list` (scripts/sync-labels.sh --areas .github/areas.yml).
+#
+# Most of the implementation is ONE file, bin/zavet (POSIX sh). It is in no
+# area's `paths`: its subsystems are told apart by subcommand, and the second
+# rule below is the single mapping for it.
+
+areas:
+  - name: records
+    description: "Decision records: init, ids and prefixes, list, errata, renumber"
+    paths: [templates/]
+
+  - name: specs
+    description: "Living specs and spec-framework adapters (OpenSpec, Spec Kit, BMAD)"
+    paths: [test/fixtures/sdlc/]   # the spec-framework corpus, not a test of something else
+
+  - name: guard
+    description: "Guard wall: match, gate, check (CI floor), deny and the hooks"
+    paths: [hooks/]
+
+  - name: audit
+    description: "Knowledge health: audit, verify and decision/spec checks"
+    paths: []   # bin/zavet only; see the subcommand rule
+
+  - name: adapters
+    description: "Generated adapters: portable skills, AGENTS.md block, rules, context"
+    paths: [.agents/skills/, scripts/gen-adapters.sh]
+
+  - name: workflows
+    description: "Canonical workflow prose: slash commands and the ambient skill"
+    paths: [commands/, skills/]
+
+  - name: dialect
+    description: "Frontmatter dialect and its corpus shared with dirahq-cli"
+    paths: [test/fixtures/dialect/, test/sync-check.sh]
+
+  - name: plugin
+    description: "Plugin and marketplace manifests, versioning and release"
+    paths: [.claude-plugin/, scripts/set-version.sh, .releaserc.js, package.json, bun.lock]
+
+  - name: ci
+    description: "CI workflows, git hooks and lint configuration"
+    paths: [.github/workflows/, .github/jactionlint.yaml, hk.pkl, mise.toml, typos.toml, .gitleaks.toml, renovate.json5, commitlint.config.mjs]
+
+  - name: docs
+    description: "README, contributing and agent guides, security policy"
+    paths: [README.md, CONTRIBUTING.md, AGENTS.md, SECURITY.md, CODE_OF_CONDUCT.md, .github/ISSUE_TEMPLATE/]
+
+rules:
+  - "Label by WHERE THE FIX GOES, not where the symptom appears. A hook that
+     wrongly denies a commit because a decision's guards: list mis-parses is
+     area:dialect (the frontmatter parser), not area:guard."
+
+  - "bin/zavet by subcommand: init, root, prefix(es), suggest, next-id, list,
+     errata, section, renumber, decision-path, emit and their helpers are
+     area:records; specs, spec-sources, spec-paths, spec-match, spec-checks and
+     every sdlc_* function are area:specs; match, match-batch, guards, gate,
+     check, deny, hook and hooks are area:guard; audit, verify and checks are
+     area:audit; adapters, index, rules, agents-md and context (the ctx_render_*
+     templates) are area:adapters; version and bin are area:plugin."
+
+  - "The frontmatter() parser in bin/zavet and test/fixtures/dialect/ are
+     area:dialect. A dialect change always needs the matching change in
+     dirahq-cli (cli/core/testdata/zavet-dialect/); say so on the issue."
+
+  - "test/run.sh is the whole suite: a test change takes the area of the code it
+     tests, never an area of its own."
+
+  - "A change to commands/*.md or skills/zavet/SKILL.md is area:workflows; the
+     regenerated .agents/skills/ it drags along is never an area on its own.
+     Only a change to the generator (scripts/gen-adapters.sh) or a hand fix to
+     its output is area:adapters."
+
+  - "The generated AGENTS.md block and Grok rules are rendered from bin/zavet
+     (ctx_render_*), not from templates/: area:adapters."
+
+  - "README.md's Integration contract section is a real contract with
+     dirahq-cli: a change there is area:docs plus the area of the behaviour it
+     describes (usually area:guard for `zavet deny`)."

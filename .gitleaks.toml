@@ -1,0 +1,30 @@
+# Config for gitleaks, which hk runs. Copy to <repo>/.gitleaks.toml (note the
+# leading dot); gitleaks reads it from the repo root.
+
+[extend]
+useDefault = true
+
+# The hk check step runs `gitleaks dir .`, which walks the working tree and does
+# not read .gitignore. Build output and installed dependencies are untracked, CI
+# never has them, and a developer's checkout can hold gigabytes of them, so
+# scanning them is slow and reports hits in files that can never be committed.
+# Add the repo's own gitignored output directories here.
+[[allowlists]]
+description = "untracked build output and installed dependencies"
+paths = [
+  '''(^|/)target/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)\.next/''',
+]
+
+# Example, commented out: allow one exact fake value instead of a whole file, so a
+# real secret in the same file is still caught. `regexTarget = "match"` compares
+# the pattern to the matched text only; without it the pattern is compared to the
+# whole secret. Never allow-list a real credential.
+#
+# [[allowlists]]
+# description = "placeholder value used in the example env file"
+# regexTarget = "match"
+# regexes = [
+#   '''sk_test_placeholder''',
+# ]
