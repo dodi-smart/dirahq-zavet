@@ -23,14 +23,17 @@ time, agent wall-clock, tokens) that produced it.
   id stays unambiguous when several repos sit under one project. Superseding is
   explicit and tracked; rewriting history is not possible by convention or
   hook. A record that only needs ONE claim corrected gets
-  `corrected-by: <NEW-ID>` and stays `active` — every recall path then leads
-  with the correction, instead of the reader hitting the wrong claim first.
+  `corrected-by: <NEW-ID>` and stays `active`, and a new record that changes
+  part of an old one says `amends: <OLD-ID>`. Every recall path follows those
+  links to what holds today, so nobody stops at a replaced record.
 - **Checks** — a record can say *how* its invariants are verified, as
   `label :: command`. The command is opaque: any runner, any stack, exit 0 is
   pass, no output is parsed. `zavet verify` runs them; nothing else does.
 - **Guards** — a decision declares path globs over the code it shapes. The
   first time in a session an agent edits a guarded path, the edit is held and
-  the decision is shown (*teach before change*); a commit touching guarded
+  the decision is shown (*teach before change*). Reading the file already names
+  it. Each subagent is taught separately, and compaction resets what counts as
+  shown. A commit touching guarded
   paths without a `Refs:`/`Supersedes:` trailer is blocked.
 - **Commit trailers** — micro-decision capture in commit footers: `Why:`,
   `Rejected:`, `Constraint:`, `Refs:`, `Supersedes:`, `Spec:`.
@@ -42,10 +45,12 @@ time, agent wall-clock, tokens) that produced it.
   spec of what was implemented, the decisions that shaped it, and its
   trailers — no command invoked.
 - **Index-first recall** — `/zavet:why` answers "why is it like this?" from
-  `INDEX.md` → grep → at most 3 documents, with decision-id citations.
+  `zavet search` or `zavet area <path>` → `zavet lineage <id>` → at most 3
+  documents, with decision-id citations.
 - **Session context** — standing rules, the decision index, and the living
-  specs are injected at session start, so agents begin every session knowing
-  what has been decided.
+  specs are injected at session start, in three parts that each fit the
+  harness's output cap however many decisions there are. The index lists what is
+  in force, grouped by the code it guards. Subagents get a short version.
 - **Cross-harness** — the workflows ship as [Agent
   Skills](https://agentskills.io), so they run on Claude Code, Grok Build,
   Codex, Cursor, Gemini CLI, OpenCode, Copilot and ~70 other harnesses. Guards
@@ -247,9 +252,11 @@ The `bin/zavet` helper is also usable directly (and from CI) — run
 `bin/zavet help` for the full usage text:
 `init [--prefix P] · root · bin · prefix [<NEW>] · prefixes · suggest ·
 renumber [--base <ref>] [--force] <old> <new> · next-id · list · guards ·
+search <words> · area <path> · lineage [<id>] · links ·
 checks · errata · match <path> · match-batch · decision-path <id> ·
 section <id> <heading> · specs · spec-paths · spec-checks · spec-match ·
-check <range> · gate · verify · audit · index · context · rules [--check] ·
+check <range> · gate · verify · audit · index ·
+context [--part rules|decisions|specs] · rules [--check] ·
 agents-md [--check] · adapters [--check] [--cursor] [--grok] [--hk] · hooks [install|--check] ·
 hook <kind> · deny [--format claude|grok|cursor] <reason> ·
 emit <kind> <id> [file] · version [--json]`.
@@ -263,9 +270,12 @@ The cross-harness subcommands, in the order you would meet them:
 | `zavet adapters [--check] [--cursor] [--grok] [--hk]` | Write (or drift-check) everything a repo needs off Claude Code: the vendored CLI, the `AGENTS.md` block, the git-hook templates, `.grok/rules/` + `.grok/hooks/` with `--grok` or when the repo already has a `.grok/`, optionally `.cursor/hooks.json`, and `.zavet/hk/Zavet.pkl` when the repo has an `hk.pkl`. Run by `zavet init`; re-run after upgrading the plugin. |
 | `zavet hooks install` | Point `core.hooksPath` at `.zavet/githooks` to activate the enforcement floor. Refuses to take over a `core.hooksPath` that already belongs to Husky or lefthook, and prints the one line to add instead. In a repo with an `hk.pkl` it never touches `core.hooksPath`: it checks that `hk.pkl` runs the zavet steps and that hk's hooks are installed. |
 | `zavet gate` | The guard wall over a prospective commit — staged paths plus the message it is about to carry. What every hook calls. |
-| `zavet hook <kind>` | Run a guard over a harness event on stdin (`guard-edit`, `guard-commit`, `refresh`). The generated hook configs call this. |
+| `zavet hook <kind>` | Run a guard over a harness event on stdin (`guard-edit`, `guard-commit`, `note-read`, `subagent`, `reset`, `refresh`). The generated hook configs call this. |
 | `zavet rules` / `zavet agents-md` | Regenerate one context file. `zavet index` does both, so you rarely call these directly; `--check` is for CI. |
-| `zavet context` | The session-start payload on stdout, for a harness whose SessionStart hook can inject it. |
+| `zavet context [--part rules\|decisions\|specs]` | The session-start payload on stdout, for a harness whose SessionStart hook can inject it. Claude Code shows only the first 2,000 characters of a hook output over 10,000, so each part keeps under that and names what it left out. |
+| `zavet area <path>` | Everything recorded about a file or directory: decisions in force, what they replaced, specs. |
+| `zavet search [--limit N] [--path <file>]... <words>` | Ranked search (BM25) over decisions and specs. A superseded record ranks under its replacement and names it. With `--path`, the decisions guarding that file come first. |
+| `zavet lineage [<id>]` | Whether a decision still holds, what replaced it, and what to read with it. Bare prints a TSV row per record: id, status, current, read-with, path, guards (separated by `\001`), title. |
 | `zavet bin` | Print the resolved zavet executable (`$ZAVET_BIN` → `.zavet/bin/zavet` → `PATH` → `$CLAUDE_PLUGIN_ROOT/bin/zavet`). |
 
 ## Decision ids
@@ -359,8 +369,8 @@ may carry any prefix the repo mints or has retired, so commits predating a
 Commits touching **spec-covered paths** without a `Spec: <slug>` trailer
 produce warnings only (the hook is a nudge; CI is not stricter).
 
-Two tree-wide checks run on every invocation, whatever the range covers,
-because both are properties of the records rather than of the commits:
+Three tree-wide checks run on every invocation, whatever the range covers,
+because all are properties of the records rather than of the commits:
 
 - **duplicate ids** — two records claiming one id. Ids are chosen per branch,
   so two branches open at once can both pick the same number; in CI this runs
@@ -369,9 +379,14 @@ because both are properties of the records rather than of the commits:
   canonically within a prefix, so `CLOUD-7` cannot hide behind `CLOUD-00007` —
   and across prefixes it is not a collision at all, since `CLOUD-00007` and
   `CLI-00007` are different decisions.
-- **dangling `corrected-by`** — a pointer naming a record that does not exist.
+- **broken lineage** — a `corrected-by`, `supersedes`, `superseded-by` or
+  `amends` naming a record that does not exist, or a chain that loops. An id
+  under a prefix this repo never minted belongs to another repo and is left
+  alone.
+- **rules over budget** — a `RULES.md` longer than what session context holds.
+  A warning.
 
-Exit code `1` on any of the three; repos without `.zavet/` pass, so one
+Exit code `1` on a missing trailer, a duplicate id or broken lineage; repos without `.zavet/` pass, so one
 org-wide workflow is safe.
 
 **Release commits are skipped for guard trailers, and said so.** A commit whose
@@ -392,8 +407,14 @@ checked: a person's release-shaped commit, or any other commit a bot makes.
 ```
 
 For push builds: `git fetch origin main && sh bin/zavet check origin/main..HEAD`.
-Output is TSV (`violation` / `skip-release` / `warn-spec` / `violation-duplicate-id` /
-`violation-errata` rows) with a human summary on stderr.
+Two more rows only warn. `warn-refs` names guarded decisions a commit touched
+but did not cite: one valid `Refs:` line still satisfies the guard, so the rest
+are listed rather than failed. `warn-link` marks two records that disagree, such
+as `supersedes: X` while X is still active, or a superseded record nothing
+replaced.
+
+Output is TSV (`violation` / `skip-release` / `warn-spec` / `warn-refs` / `warn-link` /
+`warn-context` / `violation-duplicate-id` / `violation-errata` / `violation-link` rows) with a human summary on stderr.
 
 `fetch-depth: 0` matters for a second reason: `zavet next-id` takes the next
 free id from the working tree **and every decision filename that has ever
@@ -427,7 +448,7 @@ What the hooks send to `dira zavet emit` on stdin:
 ```json
 {
   "v": 1,
-  "kind": "guard_shown | guard_blocked | guard_complied | guard_overridden | decision_superseded (each guard/superseded kind also has a _git form — see below)",
+  "kind": "guard_shown | guard_blocked | guard_complied | guard_uncited | guard_overridden | decision_superseded (each guard/superseded kind also has a _git form — see below)",
   "decision_id": "D-0042",
   "file_path": "src/auth/session.ts",
   "cwd": "/abs/path/inside/repo",
@@ -442,7 +463,7 @@ missing daemon, an older dira, or a dropped event must never affect the hooks.
 
 **The surface is part of the kind.** The `commit-msg` git hook — the
 [enforcement floor](#cross-harness-support) for harnesses with no hook API —
-emits `guard_blocked_git`, `guard_complied_git` and `decision_superseded_git`.
+emits `guard_blocked_git`, `guard_complied_git`, `guard_uncited_git` and `decision_superseded_git`.
 A repo can legitimately run both surfaces at once: the live hook catches the
 agent's commit, the git floor also catches a terminal `git commit`, an IDE
 commit button, a `git rebase --continue`. `zavet_guard_events` has no
@@ -547,8 +568,12 @@ verified: true
 Status transitions are append-only: the only permitted mutations are
 `status: superseded` + `superseded-by: <NEW-ID>` (the record is REPLACED), and
 `corrected-by: <NEW-ID>` (one claim inside it is wrong; the record stays
-`active` and its body is untouched). Both are frontmatter-only. `zavet check`
-fails on a `corrected-by` naming a record that does not exist.
+`active` and its body is untouched). Both are frontmatter-only.
+
+A new record says how it relates to older ones: `supersedes: <OLD-ID>` replaces
+the old record, `amends: <OLD-ID>` changes part of it while the rest stands and
+the old file stays untouched. All four keys take one id, an inline list, a block
+list, or the key repeated.
 
 ### Checks
 

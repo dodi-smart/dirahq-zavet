@@ -32,9 +32,14 @@ Record a decision: $ARGUMENTS
      decision, and belongs in `/zavet:spec` instead.
    - Frontmatter: `id`, `title`, `status: active`, `guards` (path globs of the
      code this decision shapes — as narrow as possible; over-broad guards cause
-     alert fatigue), optional `supersedes: <ID>`, optional `checks`,
+     alert fatigue), optional `supersedes: <ID>` or `amends: <ID>` (one id or
+     a list), optional `checks`,
      `origin: recorded`, `verified: true`.
-   - Body sections: Decision, Why, Rejected, Agent directives, Verification,
+   - Look first: `sh "${CLAUDE_PLUGIN_ROOT}/bin/zavet" area <path>` and
+     `... search <words>` show what already covers this. If a record does, this
+     one relates to it (step 4). Say how under `## What changed`.
+   - Body sections: Decision, What changed (only when it relates to an older
+     record), Why, Rejected, Agent directives, Verification,
      and Open questions when anything could not be established.
    - **Say how the directives are verified.** If an invariant here is
      mechanically checkable, add a `checks:` entry (`label :: command`) using
@@ -75,6 +80,12 @@ Record a decision: $ARGUMENTS
    prose inside an unrelated record, leaving the wrong claim standing
    unmarked; `zavet check` fails on a pointer that names a record which does
    not exist.
+
+   If it changes PART of an older record and the rest still holds, put
+   `amends: <old-id>` on the NEW record and do not touch the old one. Both stay
+   `active`, and whoever opens the old one is told to read this one with it. Do
+   not write `supersedes` for this: a record that is superseded on one side and
+   active on the other is what `zavet check` reports as `warn-link`.
 5. Regenerate the index: `sh "${CLAUDE_PLUGIN_ROOT}/bin/zavet" index`
 6. If a living spec in `.zavet/specs/` covers the area this decision shapes,
    add the new id to that spec (its `decisions:` list or an inline reference

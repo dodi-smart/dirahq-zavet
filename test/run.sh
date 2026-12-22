@@ -3,7 +3,7 @@
 #
 #   sh test/run.sh
 #
-# Twelve suites, all through the public `bin/zavet` interface:
+# Fourteen suites, all through the public `bin/zavet` interface:
 #   dialect  — fixture corpus vs the golden TSVs (the cross-parser contract
 #              shared with dira-core; see fixtures/dialect/README.md)
 #   matcher  — run_match glob semantics (** collapse, trailing /, dedup)
@@ -24,6 +24,9 @@
 #   sdlc     — spec sources: the four framework adapters over fixtures/sdlc,
 #              `specs --json`, accretion and the per-slug `Spec:` grammar,
 #              config round-trip, and the read-only invariants
+#   links    — lineage between records, search, area, `Refs:` precision, and
+#              the awk matcher against the shell's own `case`
+#   delivery — what each hook hands an agent, once, and under the harness's cap
 set -u
 
 # shellcheck disable=SC1007
@@ -90,11 +93,20 @@ cp "$FIX/specs/.hidden-template.md" "$R/.zavet/specs/"
 (cd "$R" && sh "$Z" checks) >"$TMP/a.dc" && assert_file "decision-checks" "$FIX/expected/decision-checks.tsv" "$TMP/a.dc"
 (cd "$R" && sh "$Z" spec-checks) >"$TMP/a.sc" && assert_file "spec-checks" "$FIX/expected/spec-checks.tsv" "$TMP/a.sc"
 (cd "$R" && sh "$Z" spec-sources --list) >"$TMP/a.ss" && assert_file "spec-sources" "$FIX/expected/spec-sources.tsv" "$TMP/a.ss"
-# No golden for errata: id canonicalization is a documented Rust-only extra,
-# so the two sides deliberately disagree here (D-0015 carries `D-7`).
+(cd "$R" && sh "$Z" links) >"$TMP/a.dl" && assert_file "decision-links" "$FIX/expected/decision-links.tsv" "$TMP/a.dl"
+# What each record of the lineage graph resolves to. Same graph, same answers
+# as `dira zavet why`.
+mkdir -p "$TMP/lineage/.zavet/decisions"
+cp "$FIX"/lineage/*.md "$TMP/lineage/.zavet/decisions/"
+git -C "$TMP/lineage" init -q 2>/dev/null
+(cd "$TMP/lineage" && sh "$Z" lineage | cut -f 1,3,4) >"$TMP/a.ln" && assert_file "decision-lineage" "$FIX/expected/decision-lineage.tsv" "$TMP/a.ln"
+# Targets are verbatim here and canonical on the Rust side (D-0015 carries
+# `D-7`), which the Rust walker allows for.
 (cd "$R" && sh "$Z" errata) >"$TMP/a.er"
 assert_eq "errata reports the pointer verbatim" "D-0015	D-7
-D-0017	D-9999" "$(cat "$TMP/a.er")"
+D-0017	D-9999
+D-0019	D-0001
+D-0019	D-0002" "$(cat "$TMP/a.er")"
 
 # ---------------------------------------------------------------- matcher --
 printf -- '-- matcher\n'
@@ -485,7 +497,7 @@ gc commit -qm "records" >/dev/null 2>&1
 base=$(gc rev-parse HEAD)
 out=$( (cd "$R" && sh "$Z" check "$base..$base" 2>/dev/null) ); rc=$?
 assert_eq "check fails on a dangling corrected-by" "1" "$rc"
-assert_eq "check names the bad pointer" "violation-errata	D-0003	D-4242" "$(printf '%s\n' "$out" | cut -f1,2,3)"
+assert_eq "check names the bad pointer" "violation-errata	D-0003	D-4242" "$(printf '%s\n' "$out" | grep '^violation' | cut -f1,2,3)"
 
 # -------------------------------------------------------------------- ids --
 printf -- '-- ids\n'
@@ -2384,6 +2396,7 @@ echo '- [x] 1.2 done' >>"$R/openspec/changes/add-csv-import/tasks.md"
 gc add -A && gc commit -qm "feat: edits the spec files alongside" >/dev/null
 out=$( (cd "$R" && sh "$Z" check "$base..HEAD" 2>/dev/null) )
 assert_has "check: touching the unit's files is not an exemption" "$out" "warn-spec"
+assert_has "area: a source-backed spec is listed under the paths it grew" "$(cd "$R" && sh "$Z" area lib)" "- $S"
 # The context payload never tells an agent to update a source spec.
 ctx=$(cd "$R" && sh "$Z" context)
 assert_has "context: names the declared source kinds" "$ctx" "### Spec sources (read-only: cite them, never edit them)"
@@ -2857,6 +2870,358 @@ for c in "spec-sources --write" "spec-sources --json" "index" "rules" "agents-md
     (cd "$R" && sh "$Z" $c) >/dev/null 2>&1
 done
 assert_eq "read-only: no command writes a rule file" "$before" "$(rdigest)"
+
+# ----------------------------------------------------------------- links --
+#
+# Lineage: which record holds now, and what has to be read with it.
+printf -- '-- links\n'
+R="$TMP/links"
+mkdir -p "$R/.zavet/decisions" "$R/src/api" "$R/web" "$R/.zavet/specs"
+printf 'prefix: D\nid-width: 4\n' >"$R/.zavet/config"
+gl() { git -C "$R" -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false "$@"; }
+rec() { # $1 = number, $2 = title, $3 = status, stdin = extra frontmatter lines
+    {
+        printf -- '---\nid: D-%s\ntitle: %s\nstatus: %s\n' "$1" "$2" "$3"
+        cat
+        printf -- '---\n\n## Decision\n\n%s.\n\n## Agent directives\n\n- Keep %s.\n' "$2" "$1"
+    } >"$R/.zavet/decisions/D-$1-r.md"
+}
+lin() { (cd "$R" && sh "$Z" lineage) | awk -F '\t' -v i="$1" '$1 == i { print $3 "|" $4 }'; }
+chk() { (cd "$R" && sh "$Z" check HEAD..HEAD 2>/dev/null) | cut -f 1-4; }
+
+rec 0001 "Cache for a day" superseded <<'EOF'
+superseded-by: D-0002
+guards:
+  - src/api/
+EOF
+rec 0002 "Cache for an hour" superseded <<'EOF'
+supersedes: D-0001
+superseded-by: D-0003
+EOF
+rec 0003 "Cache until written" active <<'EOF'
+supersedes: [D-0002]
+corrected-by: D-0004
+corrected-by: D-0005   # the second one used to win
+guards:
+  - src/api/
+EOF
+rec 0004 "Except for prices" active </dev/null
+rec 0005 "Except for stock" active <<'EOF'
+corrected-by:
+  - D-0006
+EOF
+rec 0006 "Stock is per shop" active </dev/null
+rec 0007 "Pages render on the server" active <<'EOF'
+guards: [web/**]
+EOF
+rec 0008 "Except the editor" active <<'EOF'
+amends: d-7
+EOF
+rec 0009 "Maybe static pages" proposed <<'EOF'
+supersedes: D-0007
+EOF
+cp "$ROOT/templates/INDEX.md" "$R/.zavet/INDEX.md"
+gl init -q 2>/dev/null
+gl add -A
+gl commit -qm "chore: records"
+
+assert_eq "links: every form of a pointer is read, and none is lost" \
+    "D-0001 superseded-by D-0002,D-0002 supersedes D-0001,D-0002 superseded-by D-0003,D-0003 supersedes D-0002,D-0003 corrected-by D-0004,D-0003 corrected-by D-0005,D-0005 corrected-by D-0006,D-0008 amends d-7,D-0009 supersedes D-0007" \
+    "$( (cd "$R" && sh "$Z" links) | tr '\t' ' ' | paste -sd, -)"
+assert_eq "errata: one row per correction" "3" "$( (cd "$R" && sh "$Z" errata) | wc -l | tr -d ' ')"
+assert_eq "lineage: follows supersession to its end, then every correction" "D-0003|D-0004 D-0005 D-0006" "$(lin D-0001)"
+assert_eq "lineage: an amendment is read with the record it amends" "D-0007|D-0008" "$(lin D-0007)"
+assert_eq "lineage: a proposed record replaces nothing" "D-0009|-" "$(lin D-0009)"
+out=$(cd "$R" && sh "$Z" lineage d-1)
+assert_has "lineage <id>: names the current record" "$out" "current: D-0003 Cache until written"
+assert_has "lineage <id>: and what to read with it" "$out" "read with: D-0006 Stock is per shop"
+(cd "$R" && sh "$Z" lineage D-0099) >/dev/null 2>&1
+assert_eq "lineage <id>: an unknown id fails" "1" "$?"
+assert_eq "check: a sound graph is silent" "" "$(chk)"
+(cd "$R" && sh "$Z" index) >/dev/null 2>&1
+assert_eq "index: a superseded record names its successor" "1" "$(grep -c 'D-0001.*(superseded by D-0003)' "$R/.zavet/INDEX.md")"
+
+out=$(cd "$R" && sh "$Z" area src/api)
+assert_has "area: lists what is in force" "$out" "- D-0003 — Cache until written"
+assert_has "area: and what it replaced" "$out" "- D-0001 — Cache for a day (now D-0003)"
+assert_eq "area: a path nobody recorded says so" "# docs
+
+Nothing recorded." "$(cd "$R" && sh "$Z" area docs)"
+assert_has "area: . covers the whole repo" "$(cd "$R" && sh "$Z" area .)" "- D-0007 — Pages render on the server"
+rec 0030 "Deep handlers" active <<'EOF'
+guards: ["src/*/deep/h.ts"]
+EOF
+mkdir -p "$R/src/api/deep"
+printf 'h\n' >"$R/src/api/deep/h.ts"
+gl add src/api/deep/h.ts
+assert_has "area: a directory finds a guard whose wildcard comes first" "$(cd "$R" && sh "$Z" area src/api/deep)" "- D-0030 — Deep handlers"
+gl rm -qf --cached src/api/deep/h.ts
+rm -rf "$R/src/api/deep" "$R/.zavet/decisions/D-0030-r.md"
+assert_eq "search: the record in force outranks the ones it replaced" "D-0003" \
+    "$(cd "$R" && sh "$Z" search caching until it is written | head -n 1 | cut -f 2)"
+assert_has "search: a replaced record says what replaced it" \
+    "$(cd "$R" && sh "$Z" search cache day)" "superseded by D-0003"
+assert_eq "search --path: what guards the file comes first" "D-0007 D-0003" \
+    "$(cd "$R" && sh "$Z" search --path web/app.ts caching until it is written | head -n 2 | cut -f 2 | paste -sd' ' -)"
+assert_eq "search --path: an absolute path works too" "D-0007" \
+    "$(cd "$R" && sh "$Z" search --path "$(git rev-parse --show-toplevel)/web/app.ts" caching | head -n 1 | cut -f 2)"
+assert_eq "search: no match prints nothing" "" "$(cd "$R" && sh "$Z" search xylophone)"
+
+rec 0020 "Unmerged" active <<'EOF'
+amends: D-0021
+supersedes: [D-0021, OTHER-0001]
+corrected-by:
+  - D-0021
+EOF
+rec 0021 "Moves" active </dev/null
+(cd "$R" && sh "$Z" renumber --base HEAD D-0021 D-0022) >/dev/null 2>&1
+assert_eq "renumber: rewrites every pointer form" "amends D-0022,supersedes D-0022,supersedes OTHER-0001,corrected-by D-0022" \
+    "$( (cd "$R" && sh "$Z" links) | awk -F '\t' '$1 == "D-0020" { print $2 " " $3 }' | paste -sd, -)"
+rm -f "$R"/.zavet/decisions/D-002*
+
+# Broken graphs. Each is one record added to the sound one.
+rec 0010 "Broken" active <<'EOF'
+amends: D-0098
+supersedes: OTHER-0001
+EOF
+assert_eq "check: a dangling amends fails, another repo's id does not" "violation-link	D-0010	amends	D-0098" "$(chk)"
+rec 0010 "Half done" active <<'EOF'
+supersedes: D-0007
+EOF
+assert_eq "check: superseding a record still marked active warns" "warn-link	D-0010	supersedes	D-0007" "$(chk)"
+assert_eq "lineage: until then both are read" "D-0007|D-0008 D-0010" "$(lin D-0007)"
+rec 0010 "Forgot the status" active <<'EOF'
+superseded-by: D-0007
+EOF
+assert_eq "check: a superseded-by on a record still marked active warns" "warn-link	D-0010	superseded-by	D-0007" "$(chk)"
+assert_eq "lineage: and the two are read together" "D-0010|D-0007 D-0008" "$(lin D-0010)"
+rec 0010 "No successor" superseded </dev/null
+assert_eq "check: superseded by nothing warns" "warn-link	D-0010	superseded-by	-" "$(chk)"
+(cd "$R" && sh "$Z" check HEAD..HEAD) >/dev/null 2>&1
+assert_eq "check: a warning does not fail the run" "0" "$?"
+rec 0010 "Replaced elsewhere" superseded <<'EOF'
+superseded-by: OTHER-0004
+EOF
+assert_eq "check: a successor in another repo counts as one" "" "$(chk)"
+rec 0010 "Only a proposal" superseded </dev/null
+rec 0011 "Maybe" proposed <<'EOF'
+supersedes: D-0010
+EOF
+assert_eq "check: a proposed successor does not count, as in lineage" "warn-link	D-0010	superseded-by	-" "$(chk)"
+rec 0010 "Loop a" superseded <<'EOF'
+superseded-by: D-0011
+EOF
+rec 0011 "Loop b" superseded <<'EOF'
+superseded-by: D-0010
+EOF
+assert_has "check: a loop fails" "$(chk)" "violation-link	D-0010	loop"
+assert_eq "lineage: a loop terminates" "2" "$( (cd "$R" && sh "$Z" lineage) | grep -c '^D-001[01]')"
+rm -f "$R/.zavet/decisions/D-0010-r.md" "$R/.zavet/decisions/D-0011-r.md"
+
+# --- Refs: names what it names.
+printf 'a\n' >"$R/src/api/a"
+printf 'b\n' >"$R/web/b"
+gl add -A
+out=$(cd "$R" && sh "$Z" gate --staged --message 'feat: x')
+assert_has "gate: offers a line for every decision (1)" "$out" "Refs: D-0003"
+assert_has "gate: offers a line for every decision (2)" "$out" "Refs: D-0007"
+base=$(gl rev-parse HEAD)
+gl commit -qm 'feat: x
+
+Refs: D-3'
+assert_eq "check: a guarded decision the trailer skips is a warning" "warn-refs D-0007 rc=0" \
+    "$(cd "$R" && sh "$Z" check "$base..HEAD" 2>/dev/null | cut -f 1,3 | tr '\t' ' ') rc=$( (cd "$R" && sh "$Z" check "$base..HEAD" >/dev/null 2>&1); echo $?)"
+printf -- '---\ntitle: Web\norigin: session\nconfidence: high\ndate: 2026-01-01\npaths:\n  - web/**\n---\n\nPages.\n' >"$R/.zavet/specs/web.md"
+printf 'b2\n' >>"$R/web/b"
+gl add -A
+gl commit -qm 'feat: spec moves with its code
+
+Refs: D-0007'
+assert_eq "check: a commit that edits the spec is exempt from a subdirectory too" "" \
+    "$(cd "$R/web" && sh "$Z" check HEAD~1..HEAD 2>/dev/null)"
+mkdir -p "$TMP/linkbin"
+printf '#!/bin/sh\ncat >>"%s"\nprintf "\\n" >>"%s"\n' "$TMP/link.log" "$TMP/link.log" >"$TMP/linkbin/dira"
+chmod 755 "$TMP/linkbin/dira"
+: >"$TMP/link.log"
+printf 'c\n' >>"$R/src/api/a"
+printf 'c\n' >>"$R/web/b"
+gl add -A
+(cd "$R" && PATH="$TMP/linkbin:$PATH" sh "$Z" gate --staged --emit --message 'feat: y
+
+Refs: D-0003') >/dev/null 2>&1
+sleep 1
+assert_eq "gate: only the named decision counts as complied" "guard_complied D-0003,guard_uncited D-0007" \
+    "$(tr '}' '\n' <"$TMP/link.log" | sed -n 's/.*"kind":"\([a-z_]*\)","decision_id":"\([^"]*\)".*/\1 \2/p' | sort | paste -sd, -)"
+gl reset -q --hard
+
+# --- the awk matcher against `case`, its reference.
+G="$TMP/globs"
+mkdir -p "$G/.zavet/decisions"
+printf 'prefix: G\nid-width: 4\n' >"$G/.zavet/config"
+git -C "$G" init -q 2>/dev/null
+cat >"$TMP/globs.txt" <<'EOF'
+src/*.rs
+src/**/*.rs
+src/**
+src/
+*
+a?c/x
+[ab]c.txt
+[!ab]c.txt
+[a-c]/d.e
+app/(shop)/page.tsx
+app/[id]/page.tsx
+app/[[]id]/page.tsx
+a+b/c.d
+x{1,2}.js
+$HOME/x|y
+file.txt
+docs/^top
+app/[user-id]/page.tsx
+app/[[...slug]]/page.tsx
+[[:alpha:]]x
+[z-a]x
+[x[^]x
+[!x[-]x
+EOF
+cat >"$TMP/globpaths.txt" <<'EOF'
+src/a.rs
+src/a/b/c.rs
+src/arrs
+src
+abc/x
+a/c/x
+ac.txt
+cc.txt
+^c.txt
+b/d.e
+b/dxe
+app/(shop)/page.tsx
+app/[id]/page.tsx
+app/i/page.tsx
+a+b/c.d
+aab/c.d
+x{1,2}.js
+x1.js
+$HOME/x|y
+file.txt
+filextxt
+a[b
+docs/^top
+docs/top
+app/u/page.tsx
+app/-/page.tsx
+app/[[...slug]]/page.tsx
+bx
+[x
+^x
+-x
+dír/ünï.rs
+EOF
+n=0
+while IFS= read -r g; do
+    n=$((n + 1))
+    printf -- '---\nid: G-%04d\nstatus: active\nguards:\n  - %s\n---\nb\n' "$n" "$g" >"$G/.zavet/decisions/G-$(printf %04d "$n")-g.md"
+done <"$TMP/globs.txt"
+want=""
+got=""
+while IFS= read -r p; do
+    n=0
+    while IFS= read -r g; do
+        n=$((n + 1))
+        while :; do case "$g" in *'**'*) g="${g%%'**'*}*${g#*'**'}" ;; *) break ;; esac; done
+        case "$g" in */) g="$g*" ;; esac
+        # shellcheck disable=SC2254 # the pattern is the point
+        case "$p" in $g) want="$want $p=$(printf 'G-%04d' "$n")" ;; esac
+    done <"$TMP/globs.txt"
+    for id in $(cd "$G" && sh "$Z" match "$p"); do got="$got $p=$id"; done
+done <"$TMP/globpaths.txt"
+assert_eq "matcher: awk and case agree on every pattern and path" "$want" "$got"
+printf -- '---\nid: G-0099\nstatus: active\nguards:\n  - [^ab]z.txt\n---\nb\n' >"$G/.zavet/decisions/G-0099-g.md"
+assert_eq "matcher: [^x] negates under every shell" "G-0099" "$( (cd "$G" && sh "$Z" match cz.txt; sh "$Z" match az.txt) | grep G-0099)"
+printf -- '---\nid: G-0098\nstatus: active\nguards:\n  - q[b\n---\nb\n' >"$G/.zavet/decisions/G-0098-g.md"
+assert_eq "matcher: an unclosed bracket is literal under every shell" "G-0098" "$( (cd "$G" && sh "$Z" match 'q[b'; sh "$Z" match qb) | grep G-0098)"
+assert_eq "matcher: works where no temp file can be written" "D-0003" \
+    "$(cd "$R" && TMPDIR=/nonexistent/zavet sh "$Z" match src/api/a)"
+
+# --------------------------------------------------------------- delivery --
+#
+# What reaches an agent, and when. The caps are Claude Code's: 10,000
+# characters per hook output, and only the first 2,000 of anything longer.
+printf -- '-- delivery\n'
+R="$TMP/deliver"
+mkdir -p "$R/.zavet/decisions" "$R/pkg" "$TMP/state"
+printf 'prefix: D\nid-width: 4\n' >"$R/.zavet/config"
+git -C "$R" init -q 2>/dev/null
+R=$(cd "$R" && pwd -P)
+n=0
+while [ "$n" -lt 300 ]; do
+    n=$((n + 1))
+    printf -- '---\nid: D-%04d\ntitle: A decision with a title of a perfectly ordinary length, number %s\nstatus: active\nguards: [area%s/sub/**]\n---\n\n## Agent directives\n\n- Do.\n' \
+        "$n" "$n" "$((n % 20))" >"$R/.zavet/decisions/D-$(printf %04d "$n")-x.md"
+done
+{ printf '# Standing rules\n\n'; n=0; while [ "$n" -lt 400 ]; do n=$((n + 1)); printf -- '- Rule %s says to do the thing properly.\n' "$n"; done; } >"$R/.zavet/RULES.md"
+for p in rules decisions specs; do
+    n=$(cd "$R" && sh "$Z" context --part "$p" | wc -c)
+    if [ "$n" -le 10000 ]; then pass "context --part $p stays under the cap at 300 decisions"; else fail "context --part $p is $n bytes"; fi
+done
+# shellcheck disable=SC2020
+missing=$( (cd "$R" && sh "$Z" context --part decisions) | tr ' ,:' '\n\n\n' | grep -c '^D-[0-9]\{4\}$')
+if [ "$missing" -ge 300 ]; then pass "context: titles give way before ids do"; else fail "context lists only $missing of 300 ids"; fi
+assert_has "context: cut rules say where the rest is" "$(cd "$R" && sh "$Z" context --part rules)" "read .zavet/RULES.md for the remaining rules"
+assert_has "check: rules over the budget warn" "$(cd "$R" && sh "$Z" check HEAD..HEAD 2>/dev/null; cd "$R" && git -c user.name=t -c user.email=t@t.invalid -c commit.gpgsign=false commit -q --allow-empty -m x; sh "$Z" check HEAD..HEAD 2>/dev/null)" "warn-context"
+(cd "$R" && sh "$Z" context --part nope) >/dev/null 2>&1
+assert_eq "context: an unknown part is an error" "1" "$?"
+want=$(sed -n 's/.*session-context.sh\\" \([a-z]*\)".*/\1/p' "$ROOT/hooks/hooks.json" | paste -sd, -)
+assert_eq "hooks.json asks for every part" "rules,decisions,specs" "$want"
+
+if command -v jq >/dev/null 2>&1; then
+    printf -- '---\nid: D-0001\ntitle: One\nstatus: active\ncorrected-by: D-0002\nguards: [pkg/**]\n---\n\n## Decision\n\nBody of one.\n' >"$R/.zavet/decisions/D-0001-x.md"
+    hk() { # $1 = kind, $2 = extra JSON fields, $3 = file
+        printf '{"session_id":"s1","tool_input":{"file_path":"%s"}%s}' "${3:-$R/pkg/a}" "$2" |
+            (cd "$R" && TMPDIR="${ST:-$TMP/state}" sh "$Z" hook "$1" --flavor claude)
+    }
+    out=$(hk note-read "")
+    assert_has "read: names the decision" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)" "- D-0001 — One"
+    assert_eq "read: never decides" "null" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.permissionDecision)"
+    assert_eq "read: once per agent" "" "$(hk note-read "")"
+    out=$(hk guard-edit "" | jq -r .hookSpecificOutput.permissionDecisionReason)
+    assert_has "edit: a read notice does not use up the guard" "$out" "Body of one."
+    assert_has "edit: leads with the correction" "$out" "!! READ WITH D-0002"
+    assert_eq "edit: the retry passes" "" "$(hk guard-edit "")"
+    assert_has "edit: a subagent has its own memory" "$(hk guard-edit ',"agent_id":"a1"')" '"deny"'
+    assert_eq "edit: which is remembered too" "" "$(hk guard-edit ',"agent_id":"a1"')"
+    assert_has "commit: tool_input as a string does not disable the guard" \
+        "$(printf 'x\n' >"$R/pkg/s"; git -C "$R" add pkg/s; printf '{"tool_input":"{}","command":"git commit -m x","cwd":"%s"}' "$R" | (cd "$R" && sh "$Z" hook guard-commit --flavor cursor); git -C "$R" rm -qf --cached pkg/s)" "deny"
+    hk reset ',"source":"startup"'
+    assert_eq "reset: only compaction clears it" "" "$(hk guard-edit "")"
+    hk reset ',"source":"compact"'
+    assert_has "reset: after compaction the record is shown again" "$(hk guard-edit "")" '"deny"'
+    # No state file means a held edit would be held again on every retry. It
+    # goes through, but not silently.
+    out=$(ST=/nonexistent/zavet hk guard-edit "")
+    assert_eq "edit: unwritable state does not hold the edit" "null" "$(printf '%s' "$out" | jq -c .hookSpecificOutput.permissionDecision)"
+    assert_has "edit: but the agent still gets the record" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)" "=== D-0001"
+    assert_eq "edit: an unguarded path is silent" "" "$(hk guard-edit "" "$R/other/a")"
+    out=$(hk guard-edit ',"agent_id":"b"' "$R/area1/sub/f" | jq -r .hookSpecificOutput.permissionDecisionReason)
+    assert_has "edit: many decisions are listed by directive" "$out" "14 recorded decisions"
+    n=300
+    while [ "$n" -lt 340 ]; do
+        n=$((n + 1))
+        printf -- '---\nid: D-%04d\ntitle: Many\nstatus: active\nguards: [many/**]\n---\n\n## Agent directives\n\n- %0300d\n' "$n" 0 >"$R/.zavet/decisions/D-0$n-x.md"
+    done
+    many=$(hk guard-edit ',"agent_id":"c"' "$R/many/f" | jq -r .hookSpecificOutput.permissionDecisionReason)
+    assert_has "edit: a cut reason is cut" "$many" "(cut to fit"
+    assert_has "edit: but still names every decision" "$many" "D-0340"
+    # shellcheck disable=SC2016
+    assert_has "context: a generated file names the vendored CLI" "$(cd "$R" && sh "$Z" agents-md >/dev/null && cat AGENTS.md)" '`.zavet/bin/zavet search <words>`'
+    if [ "$(printf '%s' "$out" | wc -c)" -le 10000 ]; then pass "edit: the reason fits the cap"; else fail "edit: the reason is over the cap"; fi
+    sub() { printf '{"session_id":"s1","agent_type":"%s","cwd":"%s"}' "$1" "$R" | (cd "$R" && sh "$Z" hook subagent --flavor claude); }
+    out=$(sub general-purpose)
+    assert_eq "subagent: gets a SubagentStart context" "SubagentStart" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.hookEventName)"
+    if [ "$(printf '%s' "$out" | wc -c)" -le 6000 ]; then pass "subagent: and a short one"; else fail "subagent: context is too long"; fi
+    assert_eq "subagent: a read-only helper gets nothing" "" "$(sub Explore)"
+fi
 
 # ---------------------------------------------------------------- summary --
 if [ "$fails" -gt 0 ]; then
