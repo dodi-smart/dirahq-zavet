@@ -142,6 +142,30 @@ jobs:
   #     GH_APP_CLIENT_ID: ${{ secrets.GH_APP_CLIENT_ID }}
   #     GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
 
+  # --- Supabase staging that sleeps ----------------------------------------
+  # The shared supabase-deploy.yml on every push to develop. With
+  # staging-product set, a push while the product's on-demand staging sleeps is
+  # recorded, and the control plane runs this workflow again on develop
+  # (workflow_dispatch, above) once staging is awake; the release step then cuts
+  # nothing new. Install staging.yml too, for the agent:staging label.
+  # staging-deploy:
+  #   needs: release
+  #   if: ${{ !cancelled() && github.ref == 'refs/heads/develop' }}
+  #   uses: dodi-smart/.github/.github/workflows/supabase-deploy.yml@v1
+  #   permissions:
+  #     contents: read
+  #     deployments: read
+  #     id-token: write    # the staging guard proves who it is
+  #   with:
+  #     ref: ${{ github.sha }}
+  #     cli-version: 3.2.0 # renovate: datasource=npm depName=supabase
+  #     environment: staging
+  #     staging-product: <product id>
+  #   secrets:
+  #     SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+  #     SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+  #     SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+
   # --- Tell the release watcher, last ---------------------------------------
   # Once every job that delivers the release has finished (an upload, a deploy, a
   # store build), the org's release watcher checks this repo within minutes:
