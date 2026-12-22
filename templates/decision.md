@@ -15,9 +15,12 @@ guards:
 # checked mechanically, and say so under ## Verification instead.
 checks:
   - short name for the invariant :: command that exits non-zero when it breaks
+# How this record relates to older ones. Each takes one id or a list.
+#   supersedes  the old record is replaced: mark it `status: superseded`
+#   amends      part of the old record changes, the rest stands: leave it alone
+# supersedes: PREFIX-0000
+# amends: PREFIX-0000
 # Set by a LATER record that corrects one claim here; leave it off until then.
-# This record stays `active` and keeps its body — corrections annotate,
-# supersession replaces.
 # corrected-by: PREFIX-0000
 origin: recorded
 verified: true
@@ -26,6 +29,11 @@ verified: true
 ## Decision
 
 One or two sentences. State what was decided as a fact.
+
+## What changed
+
+Only when this supersedes, amends or corrects an older record. Name the old id,
+what it said, and what holds now. Delete the section otherwise.
 
 ## Why
 

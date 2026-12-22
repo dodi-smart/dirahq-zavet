@@ -18,9 +18,14 @@
 # any unexpected condition.
 set -u
 
+# This runs before every Bash call, and almost none of them commit. Decide that
+# here, before the 200 KB script is even parsed.
+json=$(cat)
+case "$json" in *commit*) ;; *) exit 0 ;; esac
+
 # shellcheck disable=SC1007
 ZAVET="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}/bin/zavet"
 [ -x "$ZAVET" ] || exit 0
 
-"$ZAVET" hook guard-commit --flavor claude 2>/dev/null || exit 0
+printf '%s' "$json" | "$ZAVET" hook guard-commit --flavor claude 2>/dev/null || exit 0
 exit 0

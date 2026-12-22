@@ -126,11 +126,14 @@ stop and ask instead of picking one.
 
 ## Honoring guards
 
+- Reading a guarded file names its decisions. Open them before you plan.
 - Editing a guarded path surfaces the decision once per session (the edit hook
   denies your first attempt and shows the record — read it, then retry).
 - A commit touching guarded paths must carry `Refs: <ID>` (compliance) or
   `Supersedes: <ID>` (intentional replacement, after recording the new
-  decision). The commit hook enforces this.
+  decision). The commit hook enforces this. Write one line per decision the
+  change touches: `zavet check` lists the ones a commit skipped, and only the
+  named ones count as honored.
 - Never work around a guard by re-wording the change. If the decision is wrong
   or stale, supersede it explicitly — that is a feature, not a failure.
 - When several decisions guard one path, the hook shows their **Agent
@@ -157,13 +160,19 @@ stop and ask instead of picking one.
 
 ## Correcting versus superseding
 
-Two different things, and the distinction is why supersession goes unused:
+Three different things:
 
 - **Supersede** when a decision is replaced: `status: superseded` +
   `superseded-by: <NEW-ID>` on the old record.
+- **Amend** when part of a decision changes and the rest stands. Put
+  `amends: <OLD-ID>` on the NEW record and leave the old one alone. Both stay
+  `active` and are read together.
 - **Correct** when the decision still stands but ONE claim inside it is wrong.
   Add `corrected-by: <NEW-ID>` to the old record; it stays `active` and its body
   is untouched, and every recall path leads with the correction.
+
+Each key takes one id or a list, and a record may be corrected more than once.
+`zavet lineage <id>` follows all of it and prints what holds today.
 
 Do not write a correction as prose inside an unrelated later record. That is
 the habit this key exists to replace: it leaves the wrong claim standing
@@ -186,8 +195,11 @@ unmarked, and the next reader hits it first.
 
 ## Recall
 
-Answer "why is it like this?" via zavet-why: INDEX.md → grep → ≤3 documents,
-citing decision ids. With dira installed, `dira zavet why <ID>` adds what the
+Before planning a change, run `sh ".zavet/bin/zavet" area <path>`:
+it lists the decisions in force there, what they replaced, and the specs.
+Answer "why is it like this?" via zavet-why: `zavet search` (add `--path <file>` when
+you know the file) or `zavet area` →
+`zavet lineage` → ≤3 documents, citing decision ids. With dira installed, `dira zavet why <ID>` adds what the
 decision cost in engaged/agent time.
 
 ## Guards may not be enforced by your harness

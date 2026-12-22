@@ -11,11 +11,12 @@ Answer from recorded knowledge: $ARGUMENTS
    cost** (engaged/agent time, tokens). A confident match answers directly;
    ranked matches tell you which records to open.
 2. Index-first on the repo layer (always, and alone when dira is absent):
-   read `.zavet/INDEX.md`; open a named decision directly
-   (`sh "${CLAUDE_PLUGIN_ROOT}/bin/zavet" decision-path <id>`); otherwise grep
-   `.zavet/` for the key terms — decisions AND specs (`.zavet/specs/` living
-   documents often carry the fuller picture and link the decisions that
-   shaped them) — open at most 3 documents, and check
+   for a question about code, `sh "${CLAUDE_PLUGIN_ROOT}/bin/zavet" area <path>`
+   lists the decisions in force there, what they replaced, and the specs; for
+   anything else `... search <words>` ranks decisions and specs. For a named
+   decision run `... lineage <id>` first: it says whether that record still
+   holds and which others to read with it. Open at most 3 documents, current
+   records before superseded ones, and check
    `git log --grep=<term>` trailers (`Why:`, `Constraint:`, `Refs:`, `Spec:`)
    for micro-decisions that never got a record.
    **Source-backed specs.** When the question names a `<kind>:<id>` slug

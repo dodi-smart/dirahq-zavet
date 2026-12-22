@@ -71,6 +71,16 @@ Usage:
   zavet spec-paths            Print TAB-separated: slug, path glob (every spec)
   zavet checks                Print TAB-separated: id, label, command (every status)
   zavet spec-checks           Print TAB-separated: slug, label, command
+  zavet search [--limit N] [--path <file>]... <words>
+                              Ranked search over decisions and specs. Prints
+                              TAB-separated: score, id, state, path, title
+  zavet area <path>           Everything recorded about a file or directory:
+                              decisions in force, what they replaced, specs
+  zavet lineage [<id>]        What holds today for a decision: the current
+                              record, and the ones to read with it. Bare
+                              prints one TAB-separated row per record
+  zavet links                 Print TAB-separated: id, kind, target, for every
+                              supersedes, superseded-by, corrected-by, amends
   zavet errata                Print TAB-separated: id, corrected-by
   zavet section <id> <head>   Print one "## <head>" section of a decision body
   zavet verify [--id D-NNNN] [--spec <slug>] [--paths f...] [--grep <substr>]
@@ -106,11 +116,14 @@ Usage:
                               .grok/ does not exist yet
   zavet agents-md [--check]   Write the zavet block of ./AGENTS.md, for every
                               harness with no session-start hook of its own
-  zavet context               Print the standing rules and decision index, for
-                              a SessionStart hook that can inject stdout
+  zavet context [--part rules|decisions|specs]
+                              Print the standing rules and decision index, for
+                              a SessionStart hook that can inject stdout. Each
+                              part fits a harness's per-hook output cap
   zavet hook <kind> [--flavor claude|grok|cursor]
                               Run a guard hook over a harness event on stdin
-                              (guard-edit, guard-commit, refresh)
+                              (guard-edit, guard-commit, note-read, subagent,
+                              reset, refresh)
   zavet adapters [--check] [--cursor] [--grok] [--hk]
                               Refresh every cross-harness adapter in this repo:
                               the vendored CLI, AGENTS.md, and the git hook
@@ -771,10 +784,18 @@ frontmatter() {
             if (id != "" && closed) {
                 if (status == "") status = "active"
                 if (mode == "meta") print id "\t" status "\t" title
-                else if (mode == "errata") {
+                else if (mode == "errata" || mode == "links" || mode == "graph") {
                     # Verbatim, NOT canonicalized — id canonicalization is a
                     # documented Rust-only extra (see the fixtures README).
-                    if (correctedby != "") print id "\t" correctedby
+                    if (mode == "graph")
+                        {
+                        gsub(/\t/, " ", title)
+                        print "N\t" id "\t" status "\t" file "\t" guardlist() "\t" title
+                    }
+                    for (i = 1; i <= nl; i++) {
+                        if (mode == "errata") { if (lkind[i] == "corrected-by") print id "\t" lto[i] }
+                        else print (mode == "graph" ? "L\t" : "") id "\t" lkind[i] "\t" lto[i]
+                    }
                 }
                 else if (mode == "checks") {
                     for (i = 1; i <= nc; i++) {
@@ -786,11 +807,33 @@ frontmatter() {
                 else if (mode == "guards" && status == "active")
                     for (i = 1; i <= ng; i++) print id "\t" guards[i]
             }
-            id = ""; status = ""; title = ""; ng = 0; nc = 0; correctedby = ""
-            fm = 0; done = 0; closed = 0; inguards = 0; inchecks = 0
+            id = ""; status = ""; title = ""; ng = 0; nc = 0; nl = 0
+            fm = 0; done = 0; closed = 0; inguards = 0; inchecks = 0; inlink = ""
         }
-        FNR == 1 { flush(); if ($0 == "---") fm = 1; else done = 1; next }
-        done { next }
+        # Every guard, \001 between them, "-" for none.
+        function guardlist(    i, g) {
+            g = ""
+            for (i = 1; i <= ng; i++) g = g (i > 1 ? "\001" : "") guards[i]
+            return g == "" ? "-" : g
+        }
+        # A list item without the blanks and quotes around it.
+        function item(v) {
+            gsub(/^[ \t"'\'']+/, "", v); gsub(/[ \t"'\'']+$/, "", v)
+            return v
+        }
+        # One link per (kind, target): a repeated key, an inline list and a
+        # block list all mean the same thing, and none of them drops a value.
+        function addlink(kind, v,    i) {
+            v = item(v)
+            if (v == "") return
+            for (i = 1; i <= nl; i++) if (lkind[i] == kind && lto[i] == v) return
+            lkind[++nl] = kind; lto[nl] = v
+        }
+        FNR == 1 { flush(); file = FILENAME; if ($0 == "---") fm = 1; else done = 1; next }
+        # The body is never needed here, and it is most of the bytes. An awk
+        # without nextfile reads the word as an empty variable and goes on to
+        # the next line, which is slower and just as right.
+        done { nextfile; next }
         fm && /^---[ \t]*$/ { done = 1; closed = 1; next }
         # Block-list discipline mirrors the Rust walker: a `- item` line
         # (any indentation, space/tab after the dash) extends the list;
@@ -817,18 +860,34 @@ frontmatter() {
         }
         inchecks && /^[ \t]+[^ \t]/ { next }
         inchecks { inchecks = 0 }
+        inlink != "" && /^[ \t]*-[ \t]/ {
+            g = $0; sub(/^[ \t]*-[ \t][ \t]*/, "", g)
+            addlink(inlink, decomment(g))
+            next
+        }
+        inlink != "" && /^[ \t]+[^ \t]/ { next }
+        inlink != "" { inlink = "" }
         /^id:/     { s = $0; sub(/^id:[ \t]*/, "", s); s = decomment(s); gsub(/^["'\'']|["'\''][ \t]*$/, "", s); id = s; next }
         /^status:/ { s = $0; sub(/^status:[ \t]*/, "", s); s = decomment(s); gsub(/^["'\'']|["'\''][ \t]*$/, "", s); status = s; next }
-        # The errata pointer, reported VERBATIM — id canonicalization is a
-        # documented Rust-only extra (see the fixtures README).
-        /^corrected-by:/ { s = $0; sub(/^corrected-by:[ \t]*/, "", s); s = decomment(s); gsub(/^["'\'']|["'\''][ \t]*$/, "", s); correctedby = s; next }
+        # Lineage pointers, reported VERBATIM — id canonicalization is a
+        # documented Rust-only extra (see the fixtures README). Each takes a
+        # scalar, an inline list, a block list, or the key repeated.
+        /^(supersedes|superseded-by|corrected-by|amends):/ {
+            k = $0; sub(/:.*$/, "", k)
+            s = $0; sub(/^[a-z-]+:[ \t]*/, "", s); s = decomment(s); sub(/[ \t]+$/, "", s)
+            if (s == "") { inlink = k; next }
+            if (s ~ /^\[.*\]$/) {
+                n = split(substr(s, 2, length(s) - 2), a, ",")
+                for (i = 1; i <= n; i++) addlink(k, a[i])
+            } else addlink(k, s)
+            next
+        }
         /^title:/  { s = $0; sub(/^title:[ \t]*/, "", s); gsub(/^["'\'']|["'\''][ \t]*$/, "", s); title = s; next }
         /^guards:[ \t]*\[/ {
             s = $0; sub(/^guards:[ \t]*\[/, "", s); sub(/\][ \t]*(#.*)?$/, "", s)
             n = split(s, a, ",")
             for (i = 1; i <= n; i++) {
-                g = a[i]
-                gsub(/^[ \t"'\'']+/, "", g); gsub(/[ \t"'\'']+$/, "", g)
+                g = item(a[i])
                 if (g != "") guards[++ng] = g
             }
             next
@@ -838,8 +897,7 @@ frontmatter() {
             s = $0; sub(/^checks:[ \t]*\[/, "", s); sub(/\][ \t]*(#.*)?$/, "", s)
             n = split(s, a, ",")
             for (i = 1; i <= n; i++) {
-                c = a[i]
-                gsub(/^[ \t"'\'']+/, "", c); gsub(/[ \t"'\'']+$/, "", c)
+                c = item(a[i])
                 if (c != "") checks[++nc] = c
             }
             next
@@ -896,6 +954,11 @@ each_spec() { # $1 = root
         [ -e "$f" ] || continue
         printf '%s\n' "$f"
     done
+}
+
+each_record() { # $1 = root
+    each_decision "$1"
+    each_spec "$1"
 }
 
 # Render `<prefix>-<number>` at a padding width. Padding only WIDENS — a
@@ -1229,10 +1292,149 @@ cmd_checks() {
     decision_frontmatter "$root" checks
 }
 
-# "id<TAB>corrected-by" for decisions carrying an errata pointer.
+# "id<TAB>corrected-by" for decisions carrying an errata pointer, one row per
+# correction.
 cmd_errata() {
     root=$(zavet_root)
     decision_frontmatter "$root" errata
+}
+
+# "id<TAB>kind<TAB>target" for every declared lineage pointer. kind is one of
+# supersedes, superseded-by, corrected-by, amends.
+cmd_links() {
+    root=$(zavet_root)
+    decision_frontmatter "$root" links
+}
+
+# Canonical form of an id for JOINING two records (`d-7` and `D-0007` are one
+# id), as awk function text. Needs w, the padding width.
+ZAVET_AWK_CANON='
+function canon(id,    p, n) {
+    p = id; sub(/-.*$/, "", p)
+    n = substr(id, length(p) + 2)
+    if (n !~ /^[0-9]+$/) return id
+    return sprintf("%s-%0*d", toupper(p), w, n + 0)
+}
+'
+
+# What one declared pointer means for the graph, as awk function text. Needs
+# status[], and fills repl[] (what replaced a record) and note[] (what to read
+# with it). `zavet lineage` and `zavet check` share it, so the check cannot
+# call a graph sound that the walk reads differently.
+#
+# The reverse of a link counts as much as the link: `supersedes:` on the new
+# record works even when nobody edited the old one. A record that is only
+# `proposed` changes nothing yet, so its outgoing claims are ignored.
+ZAVET_AWK_LINK='
+function link(from, kind, to) {
+    if (from == to) { selfish[from] = 1; return }
+    if (!(to in status)) return
+    if (kind == "superseded-by" && status[from] == "superseded") repl[from] = repl[from] " " to
+    # A pointer added without the status: the record still stands on paper, so
+    # it is read with the one that claims its place.
+    else if (kind == "superseded-by" || kind == "corrected-by") note[from] = note[from] " " to
+    else if (status[from] == "proposed") return
+    # An old record nobody marked still stands on paper. Reading both is the
+    # safe answer until someone settles it.
+    else if (kind == "supersedes" && status[to] == "superseded") repl[to] = repl[to] " " from
+    else note[to] = note[to] " " from
+}
+'
+
+# Where every decision stands today, one row per record:
+#
+#   id  status  current  read-with  path  guards  title
+#
+# `current` is the record (or records, space separated) that hold now: the id
+# itself, or the END of its supersession chain. `read-with` is every active
+# record that corrects or amends the current one, followed all the way, nearest
+# first. Both are "-" when empty, so `read` cannot collapse a column.
+#
+# Cycles end the walk; `zavet check` reports them.
+lineage_table() { # $1 = root
+    decision_frontmatter "$1" graph | awk -F '\t' -v w="$(zavet_id_width "$1")" -v root="$1/" "$ZAVET_AWK_CANON$ZAVET_AWK_LINK"'
+        # The ends of the supersession chain from a, into out[] in order.
+        function heads(a,    t, m, i) {
+            if (a in walked) return
+            walked[a] = 1
+            if (status[a] == "superseded" && repl[a] != "") {
+                m = split(repl[a], t, " ")
+                for (i = 1; i <= m; i++) heads(t[i])
+            } else out[++no] = a
+        }
+        function heads_of(a) { split("", walked); split("", out); no = 0; heads(a) }
+        # Breadth first over corrections and amendments, nearest first.
+        function notes(list,    q, qn, qi, t, m, i, j, res, seen) {
+            qn = split(list, q, " "); res = ""
+            for (i = 1; i <= qn; i++) seen[q[i]] = 1
+            for (qi = 1; qi <= qn; qi++) {
+                m = split(note[q[qi]], t, " ")
+                for (i = 1; i <= m; i++) {
+                    heads_of(t[i])
+                    for (j = 1; j <= no; j++) if (!(out[j] in seen)) {
+                        seen[out[j]] = 1; q[++qn] = out[j]; res = res " " out[j]
+                    }
+                }
+            }
+            return res
+        }
+        # Canonical ids back to the way each record writes its own.
+        function names(list,    t, m, i, res) {
+            m = split(list, t, " "); res = ""
+            for (i = 1; i <= m; i++) res = res (i > 1 ? " " : "") shown[t[i]]
+            return res == "" ? "-" : res
+        }
+        function rel(p) { return index(p, root) == 1 ? substr(p, length(root) + 1) : p }
+        $1 == "N" {
+            # A second record under a taken id still guards code, so it is
+            # listed too, standing for itself. `zavet check` fails on it.
+            c = canon($2)
+            if (c in status) { dup[++ndup] = $2 "\t" $3 "\t" $2 "\t-\t" rel($4) "\t" $5 "\t" $6; next }
+            order[++n] = c; shown[c] = $2; status[c] = $3; tail[c] = rel($4) "\t" $5 "\t" $6
+            next
+        }
+        $1 == "L" { lf[++nlk] = canon($2); lk[nlk] = $3; lt[nlk] = canon($4) }
+        END {
+            for (i = 1; i <= nlk; i++) link(lf[i], lk[i], lt[i])
+            for (i = 1; i <= n; i++) {
+                c = order[i]; heads_of(c); cur = ""
+                for (j = 1; j <= no; j++) cur = cur " " out[j]
+                if (cur == "") cur = c
+                print shown[c] "\t" status[c] "\t" names(cur) "\t" names(notes(cur)) "\t" tail[c]
+            }
+            for (i = 1; i <= ndup; i++) print dup[i]
+        }
+    '
+}
+
+# `zavet lineage` prints the table. `zavet lineage <id>` answers one question
+# in words: is this the rule, and if not, what is?
+cmd_lineage() {
+    root=$(zavet_root)
+    if [ $# -eq 0 ]; then
+        lineage_table "$root"
+        return 0
+    fi
+    lineage_table "$root" | awk -F '\t' -v want="$1" -v w="$(zavet_id_width "$root")" "$ZAVET_AWK_CANON"'
+        { c = canon($1); st[c] = $2; cur[c] = $3; rw[c] = $4; path[c] = $5; title[c] = $7 }
+        function row(label, id) { print label " " id " " title[canon(id)] " (" path[canon(id)] ")" }
+        END {
+            c = canon(want)
+            if (!(c in st)) { print "zavet: no decision with id " want | "cat 1>&2"; exit 1 }
+            if (st[c] == "superseded" && canon(cur[c]) == c) {
+                row("retired:", want)
+                print "It is superseded and nothing names what replaced it."
+            } else if (st[c] == "superseded") {
+                row("superseded:", want)
+                n = split(cur[c], a, " ")
+                for (i = 1; i <= n; i++) row("current:", a[i])
+            } else row((st[c] == "active" ? "current" : st[c]) ":", want)
+            if (rw[c] != "-") {
+                n = split(rw[c], a, " ")
+                for (i = 1; i <= n; i++) row("read with:", a[i])
+            }
+        }
+    '
 }
 
 # One "## <heading>" section of a decision, body only. The guard hook uses
@@ -1435,69 +1637,110 @@ cmd_match() {
     printf '%s\n' "$1" | cmd_match_batch
 }
 
-# Normalise one guard/spec glob into a `case` pattern — sets $norm (no
-# subshell, hooks stay fork-free). `case` patterns do not treat "/"
-# specially, so a single "*" already crosses directories; "**" collapses
-# to "*" and a trailing "/" prefix-matches. The single normaliser shared
-# by run_match and the audit pressure counter — one dialect, zero drift.
-normalize_glob() {
-    norm=$1
-    while :; do
-        case "$norm" in
-            *"**"*)
-                head=${norm%%"**"*}
-                tail=${norm#*"**"}
-                norm="${head}*${tail}"
-                ;;
-            *) break ;;
-        esac
-    done
-    case "$norm" in */) norm="${norm}*" ;; esac
+# One guard or spec glob as an anchored regex, as awk function text.
+#
+# The dialect is that of a shell `case` pattern: "/" is not special, so a single
+# "*" already crosses directories, "**" means the same as "*", and a trailing
+# "/" prefix-matches. The suite compares this with `case` itself over a table of
+# awkward patterns. `[^x]` means "not x" here; shells disagree on that one.
+#
+# Regex characters are escaped through a bracket expression, because BSD awk and
+# gawk disagree about which backslash escapes exist.
+# shellcheck disable=SC2016 # awk text, not shell
+ZAVET_AWK_GLOB='
+function globre(g,    out, i, c, j) {
+    while (index(g, "**")) sub(/\*\*/, "*", g)
+    if (g ~ /\/$/) g = g "*"
+    out = "^"
+    for (i = 1; i <= length(g); i++) {
+        c = substr(g, i, 1)
+        if (c == "*") out = out ".*"
+        else if (c == "?") out = out "."
+        else if (c == "[") {
+            # A class needs a closer after at least one member; without one
+            # the bracket is literal, as it is to `case`.
+            j = i + 1
+            if (substr(g, j, 1) == "!" || substr(g, j, 1) == "^") j++
+            if (substr(g, j, 1) == "]") j++
+            while (j <= length(g) && substr(g, j, 1) != "]") {
+                # [:alpha:] holds a "]" that does not close the class.
+                if (substr(g, j, 2) == "[:" && match(substr(g, j), /^\[:[a-z]+:\]/)) j += RLENGTH
+                else j++
+            }
+            if (j > length(g)) { out = out "[[]"; continue }
+            out = out classre(substr(g, i + 1, j - i - 1))
+            i = j
+        }
+        else if (c == "\\") { i++; out = out lit(substr(g, i, 1)) }
+        else out = out lit(c)
+    }
+    return out "$"
 }
+# The members of a glob class as a regex. Copying them verbatim is not safe: gawk
+# exits on a backwards range (`[user-id]` holds r-i) and on `[.` (the Next.js
+# segment `[[...slug]]`), and one such guard would switch every other guard off.
+# So members become alternatives, and a backwards range matches nothing.
+function classre(s,    neg, k, c, d, out, tail) {
+    neg = (s ~ /^[!^]/)
+    if (neg) s = substr(s, 2)
+    if (ASCII == "") for (k = 32; k < 127; k++) ASCII = ASCII sprintf("%c", k)
+    out = tail = ""
+    for (k = 1; k <= length(s); k++) {
+        c = substr(s, k, 1); d = substr(s, k + 2, 1)
+        if (match(substr(s, k), /^\[:[a-z]+:\]/)) {
+            c = substr(s, k, RLENGTH); k += RLENGTH - 1
+            out = out (neg ? c : "|[" c "]")
+        } else if (substr(s, k + 1, 1) == "-" && d != "") {
+            k += 2
+            if (index(ASCII, c) && index(ASCII, d) ? index(ASCII, c) > index(ASCII, d) : c > d) continue
+            # "^" cannot open a bracket, so step over it: "_" is the next one.
+            if (!neg && c == "^") { out = out "|\\^"; if (d == "^") continue; c = "_" }
+            c = (c == "\\" ? "\\\\" : c) "-" (d == "\\" ? "\\\\" : d)
+            out = out (neg ? c : "|[" c "]")
+        } else if (!neg) out = out "|" lit(c)
+        # Special inside brackets, so each goes where it is plain.
+        else if (c == "]") out = c out
+        else if (c == "[" || c == "-") { if (!index(tail, c)) tail = (c == "[" ? c tail : tail c) }
+        else out = out (c == "\\" ? "\\\\" : c)
+    }
+    if (neg) return (out tail == "") ? "." : "[^" out tail "]"
+    return out == "" ? "\001" : "(" substr(out, 2) ")"
+}
+# One "key<TAB>glob" row of a table, into key[], glob[] and re[]. False when
+# the row names no glob.
+function globrow(line,    i) {
+    i = index(line, "\t")
+    if (i < 2 || i == length(line)) return 0
+    key[++n] = substr(line, 1, i - 1); glob[n] = substr(line, i + 1); re[n] = globre(glob[n])
+    return 1
+}
+function lit(c) {
+    if (c == "") return ""
+    if (c == "^") return "\\^"
+    if (c == "\\") return "\\\\"
+    if (index(".$+(){}|[]*?", c)) return "[" c "]"
+    return c
+}
+'
 
 # Match repo-relative paths (stdin, one per line) against a "key<TAB>glob"
 # table ($1); print each key whose globs cover at least one path (unique,
-# table order). The table is normalised ONCE and matching is pure shell
-# builtins. Shared by decision guards and spec coverage.
+# table order). Shared by decision guards and spec coverage.
+#
+# One awk, everything through a pipe. This used to feed the table through a
+# here-document, which the shell backs with a temp file: where none can be
+# written (a sandbox, a full or read-only /tmp) the match came back empty and
+# every guard silently allowed the edit.
 run_match() {
-    table=$1
-    tab=$(printf '\t')
-    nl='
-'
-    set --
-    while IFS="$tab" read -r id glob; do
-        # shellcheck disable=SC2015
-        [ -n "$id" ] && [ -n "$glob" ] || continue
-        normalize_glob "$glob"
-        set -- "$@" "${id}${tab}${norm}"
-    done <<EOF
-$table
-EOF
-    [ $# -gt 0 ] || return 0
-    paths=""
-    while IFS= read -r rel; do
-        [ -n "$rel" ] || continue
-        paths="${paths}${rel}${nl}"
-    done
-    [ -n "$paths" ] || return 0
-    seen=" "
-    for entry; do
-        id=${entry%%"$tab"*}
-        pat=${entry#*"$tab"}
-        case "$seen" in *" $id "*) continue ;; esac
-        rest=$paths
-        while [ -n "$rest" ]; do
-            line=${rest%%"$nl"*}
-            rest=${rest#*"$nl"}
-            # shellcheck disable=SC2254
-            case "$line" in $pat)
-                printf '%s\n' "$id"
-                seen="$seen$id "
-                break
-                ;;
-            esac
-        done
-    done
+    [ -n "$1" ] || return 0
+    { printf '%s\n\001\n' "$1"; cat; } | awk "$ZAVET_AWK_GLOB"'
+        !body && $0 == "\001" { body = 1; next }
+        !body { globrow($0); next }
+        $0 != "" {
+            for (i = 1; i <= n; i++) if (!(key[i] in hit) && $0 ~ re[i]) hit[key[i]] = 1
+        }
+        END { for (i = 1; i <= n; i++) if (key[i] in hit) { print key[i]; delete hit[key[i]] } }
+    '
 }
 
 cmd_match_batch() {
@@ -3843,7 +4086,7 @@ check_generated_context() { # $1 = root
 # Compared CANONICALLY (`D-16` and `D-0016` are one id, as dira reads them),
 # so a shorthand filename cannot hide a collision from a string compare.
 #
-# A property of the TREE, not the commit range — like check_errata, every exit
+# A property of the TREE, not the commit range — like check_links, every exit
 # path of cmd_check runs it.
 # Does ANY record claim this id? Deliberately not cmd_decision_path, which
 # now refuses an ambiguous id: a duplicated target is a duplicate-id problem,
@@ -3907,28 +4150,139 @@ check_duplicate_ids() {
     return 1
 }
 
-# Dangling errata: a `corrected-by` naming a record that does not exist.
+# Broken lineage: pointers that name nothing, loops, and claims the two records
+# disagree about.
 #
 # A property of the TREE, not of the commit range, so every exit path of
-# cmd_check runs it — an empty range must still catch a typo'd pointer, which
-# silently leaves the corrected record standing unmarked. Prints one row per
-# bad pointer; returns 1 if any.
-check_errata() {
-    tab=$(printf '\t')
-    n=0
-    while IFS="$tab" read -r id target; do
-        [ -n "$target" ] || continue
-        # Subshell: these probes die on a miss, which would take the whole
-        # check down instead of reporting one bad pointer.
-        ( decision_exists "$target" ) >/dev/null 2>&1 && continue
-        n=$((n + 1))
-        printf 'violation-errata\t%s\t%s\tcorrected-by names a record that does not exist\n' "$id" "$target"
-    done <<EOF
-$(cmd_errata)
-EOF
-    [ "$n" -eq 0 ] && return 0
-    printf 'zavet check: %s corrected-by pointer(s) name a record that does not exist — fix the id.\n' "$n" >&2
+# cmd_check runs it. A typo'd pointer silently leaves the old record standing
+# unmarked. Rows on stdout; returns 1 if any is a violation:
+#
+#   violation-errata  id  target         corrected-by names no record
+#   violation-link    id  kind  target   any other pointer names no record,
+#                                        or the chain loops back to itself
+#   warn-link         id  kind  target   the records disagree, or a superseded
+#                                        record has no successor
+#
+# A supersedes/amends/superseded-by target under a prefix this repo never
+# minted is a reference to another repo and is left alone.
+check_links() {
+    root=$(zavet_root)
+    _cl=$(decision_frontmatter "$root" graph | awk -F '\t' -v w="$(zavet_id_width "$root")" \
+        -v own="$(zavet_prefix_alt "$root")" "$ZAVET_AWK_CANON$ZAVET_AWK_LINK"'
+        function walk(a,    t, m, i) {
+            state[a] = 1
+            m = split(repl[a] " " note[a], t, " ")
+            for (i = 1; i <= m; i++) {
+                if (!(t[i] in state)) walk(t[i])
+                else if (state[t[i]] == 1) selfish[t[i]] = 1
+            }
+            state[a] = 2
+        }
+        $1 == "N" { c = canon($2); if (!(c in status)) order[++n] = c; id[c] = $2; status[c] = $3; next }
+        $1 == "L" { f[++m] = canon($2); k[m] = $3; raw[m] = $4; t[m] = canon($4) }
+        END {
+            for (i = 1; i <= m; i++) {
+                link(f[i], k[i], t[i])
+                if (!(t[i] in status)) {
+                    if (k[i] == "corrected-by")
+                        print "violation-errata\t" id[f[i]] "\t" raw[i] "\tcorrected-by names a record that does not exist"
+                    else if (t[i] ~ ("^(" own ")-[0-9]+$"))
+                        print "violation-link\t" id[f[i]] "\t" k[i] "\t" raw[i] "\tnames a record that does not exist"
+                    # Replaced by a record in another repo: named, just not here.
+                    else if (k[i] == "superseded-by") elsewhere[f[i]] = 1
+                } else if (k[i] == "supersedes" && f[i] != t[i] && status[t[i]] == "active" && status[f[i]] == "active")
+                    print "warn-link\t" id[f[i]] "\tsupersedes\t" id[t[i]] "\tthe old record is still active: mark it superseded, or use amends if part of it stands"
+                if (k[i] == "superseded-by" && f[i] != t[i] && status[f[i]] == "active" && (t[i] in status || f[i] in elsewhere))
+                    print "warn-link\t" id[f[i]] "\tsuperseded-by\t" raw[i] "\tthis record is still active: mark it superseded, or use corrected-by if it stands"
+            }
+            for (i = 1; i <= n; i++) if (!(order[i] in state)) walk(order[i])
+            for (i = 1; i <= n; i++) {
+                c = order[i]
+                if (c in selfish) print "violation-link\t" id[c] "\tloop\t" id[c] "\tits lineage loops back to itself"
+                if (status[c] == "superseded" && repl[c] == "" && !(c in selfish) && !(c in elsewhere))
+                    print "warn-link\t" id[c] "\tsuperseded-by\t-\tnothing names what replaced it"
+            }
+        }
+    ')
+    [ -n "$_cl" ] || return 0
+    printf '%s\n' "$_cl"
+    _n=$(printf '%s\n' "$_cl" | grep -c '^warn-')
+    [ "$_n" -eq 0 ] ||
+        printf 'zavet check: %s lineage pointer(s) need a look (warning only).\n' "$_n" >&2
+    _n=$(printf '%s\n' "$_cl" | grep -c '^violation-')
+    [ "$_n" -eq 0 ] && return 0
+    printf 'zavet check: %s lineage pointer(s) are broken — fix the id in the record.\n' "$_n" >&2
     return 1
+}
+
+# Standing rules over the session-context budget. Agents then get the top and a
+# pointer, so the rules at the bottom are the ones nobody sees. This renders the
+# real part, so it also counts what linked frameworks add.
+ZAVET_RULES_CUT="(cut to fit: read $ZAVET_DIR/RULES.md for the remaining rules)"
+check_context_size() { # $1 = root
+    [ "$(ctx_rules "$1" hook 2>/dev/null | tail -n 1)" = "$ZAVET_RULES_CUT" ] || return 0
+    _n=$(ctx_rules "$1" full 2>/dev/null | wc -c)
+    _n=$((_n + 0))
+    printf 'warn-context\t%s/RULES.md\t%s\t%s\n' "$ZAVET_DIR" "$_n" "$ZAVET_CTX_RULES"
+    printf 'zavet check: the standing rules are %s bytes and agents see the first %s — shorten %s/RULES.md (warning only).\n' \
+        "$_n" "$ZAVET_CTX_RULES" "$ZAVET_DIR" >&2
+}
+
+# The checks that read the tree and not the range. Every exit path of cmd_check
+# runs them, so one PR shows every problem it has.
+check_tree() { # $1 = root
+    _ct=0
+    check_duplicate_ids || _ct=1
+    check_links || _ct=1
+    check_generated_context "$1"
+    check_context_size "$1"
+    return "$_ct"
+}
+
+# Which decisions and specs each commit on stdin touches: "sha<TAB>decision
+# ids<TAB>spec slugs", space separated, "-" for none, commits touching neither
+# left out. One git process and one awk for the whole range.
+#
+# quotepath off: git otherwise prints a non-ASCII path in quotes with octal
+# escapes, no glob matches that, and the commit walks past its guard.
+commit_matches() { # $1 = guards table, $2 = spec paths table
+    git -c core.quotepath=false diff-tree --stdin -r --name-only --format='%x02%H' | {
+        printf '%s\n\001\n%s\n\001\n' "$1" "$2"
+        cat
+    } | awk "$ZAVET_AWK_GLOB"'
+        function emit(    i, g, s) {
+            if (sha == "") return
+            g = ""; s = ""
+            for (i = 1; i <= n; i++) if (hit[i] == sha && !((sha, tab[i], key[i]) in out)) {
+                out[sha, tab[i], key[i]] = 1
+                if (tab[i] == 1) g = g (g == "" ? "" : " ") key[i]
+                else s = s (s == "" ? "" : " ") key[i]
+            }
+            if (g != "" || s != "") print sha "\t" (g == "" ? "-" : g) "\t" (s == "" ? "-" : s)
+        }
+        part < 2 && $0 == "\001" { part++; next }
+        part < 2 { if (globrow($0)) tab[n] = part + 1; next }
+        substr($0, 1, 1) == "\002" { emit(); sha = substr($0, 2); next }
+        $0 != "" { for (i = 1; i <= n; i++) if (hit[i] != sha && $0 ~ re[i]) hit[i] = sha }
+        END { emit() }
+    '
+}
+
+# The ids of $1 (space separated) that no Refs:/Supersedes: line in the message
+# on stdin names. Compared canonically, so `Refs: D-7` names D-0007. A line may
+# name several ids.
+uncited_ids() { # $1 = ids, $2 = root
+    awk -v ids="$1" -v w="$(zavet_id_width "$2")" -v re="$(zavet_id_re "$2")" "$ZAVET_AWK_CANON"'
+        /(Refs|Supersedes):/ {
+            sub(/^.*(Refs|Supersedes):/, "")
+            while (match($0, re)) { named[canon(substr($0, RSTART, RLENGTH))] = 1; $0 = substr($0, RSTART + RLENGTH) }
+        }
+        END {
+            n = split(ids, a, " "); o = ""
+            for (i = 1; i <= n; i++) if (!(canon(a[i]) in named)) o = o (o == "" ? "" : " ") a[i]
+            if (o != "") print o
+        }
+    '
 }
 
 # A release tool's version-bump commit: exempt from the guard wall, never from
@@ -3973,11 +4327,8 @@ cmd_check() {
     guards_table=$(cmd_guards)
     specs_table=$(cmd_spec_paths)
     if [ -z "$guards_table" ] && [ -z "$specs_table" ]; then
-        rc=0
-        check_duplicate_ids || rc=1
-        check_errata || rc=1
-        check_generated_context "$top"
-        return "$rc"
+        check_tree "$top"
+        return
     fi
     tab=$(printf '\t')
     nl='
@@ -3989,11 +4340,8 @@ cmd_check() {
         die "cannot resolve range: $*"
     fi
     if [ -z "$all" ]; then
-        rc=0
-        check_duplicate_ids || rc=1
-        check_errata || rc=1
-        check_generated_context "$top"
-        return "$rc"
+        check_tree "$top"
+        return
     fi
     # Commits already carrying a Refs:/Supersedes: trailer never violate — their
     # diffs are never even listed for the guard wall. The patterns come from
@@ -4004,38 +4352,56 @@ cmd_check() {
     spec_set="$nl$(git rev-list --no-merges -E --grep="$ZAVET_SPEC_RE" "$@" --)$nl"
     violations=0
     warnings=0
+    unnamed=0
     releases=0
-    for sha in $all; do
-        need_guard=1
-        need_spec=1
-        [ -n "$guards_table" ] || need_guard=0
-        [ -n "$specs_table" ] || need_spec=0
-        case "$refs_set" in *"$nl$sha$nl"*) need_guard=0 ;; esac
-        [ $need_guard -eq 1 ] || [ $need_spec -eq 1 ] || continue
-        changed=$(git diff-tree -r --no-commit-id --name-only "$sha" --)
-        [ -n "$changed" ] || continue
+    # Only commits that touch something guarded or covered reach the loop.
+    rows=$(printf '%s\n' "$all" | commit_matches "$guards_table" "$specs_table")
+    _ifs=$IFS
+    IFS=$nl
+    set -f
+    # shellcheck disable=SC2086 # split on newlines only, globbing off
+    set -- $rows
+    set +f
+    IFS=$_ifs
+    for row; do
+        sha=${row%%"$tab"*}
+        row=${row#*"$tab"}
+        ids=${row%%"$tab"*}
+        slugs=${row#*"$tab"}
         info=""
-        if [ $need_guard -eq 1 ]; then
-            ids=$(printf '%s\n' "$changed" | run_match "$guards_table" | tr '\n' ' ')
-            ids=${ids% }
-            if [ -n "$ids" ]; then
-                info=$(git log -1 --format="%h${tab}%s" "$sha")
-                # Decided only once a guard actually matched, so the author
-                # lookup costs nothing on the common path.
-                if is_release_commit "$sha"; then
-                    releases=$((releases + 1))
-                    printf 'skip-release\t%s\t%s\t%s\n' "${info%%"$tab"*}" "$ids" "${info#*"$tab"}"
-                else
-                    violations=$((violations + 1))
-                    printf 'violation\t%s\t%s\t%s\n' "${info%%"$tab"*}" "$ids" "${info#*"$tab"}"
-                fi
-            fi
+        if [ "$ids" != "-" ]; then
+            case "$refs_set" in
+                *"$nl$sha$nl"*)
+                    # Compliant, but it may still touch a decision it never
+                    # names. Said, not failed: history is full of these.
+                    case "$ids" in *" "*)
+                        ids=$(git log -1 --format=%B "$sha" | uncited_ids "$ids" "$top")
+                        if [ -n "$ids" ]; then
+                            unnamed=$((unnamed + 1))
+                            info=$(git log -1 --format="%h${tab}%s" "$sha")
+                            printf 'warn-refs\t%s\t%s\t%s\n' "${info%%"$tab"*}" "$ids" "${info#*"$tab"}"
+                        fi
+                        ;;
+                    esac
+                    ;;
+                *)
+                    info=$(git log -1 --format="%h${tab}%s" "$sha")
+                    # Decided only once a guard actually matched, so the author
+                    # lookup costs nothing on the common path.
+                    if is_release_commit "$sha"; then
+                        releases=$((releases + 1))
+                        printf 'skip-release\t%s\t%s\t%s\n' "${info%%"$tab"*}" "$ids" "${info#*"$tab"}"
+                    else
+                        violations=$((violations + 1))
+                        printf 'violation\t%s\t%s\t%s\n' "${info%%"$tab"*}" "$ids" "${info#*"$tab"}"
+                    fi
+                    ;;
+            esac
         fi
-        if [ $need_spec -eq 1 ]; then
-            slugs=$(printf '%s\n' "$changed" | run_match "$specs_table")
+        if [ "$slugs" != "-" ]; then
             cited=""
             case "$spec_set" in
-                *"$nl$sha$nl"*) [ -z "$slugs" ] || cited=$(git log -1 --format=%B "$sha" | spec_trailer_slugs) ;;
+                *"$nl$sha$nl"*) cited=$(git log -1 --format=%B "$sha" | spec_trailer_slugs) ;;
             esac
             fresh=""
             for slug in $slugs; do
@@ -4047,7 +4413,7 @@ cmd_check() {
                 # alongside the work is the drift `zavet audit` reports.
                 case "$slug" in
                     *:*) ;;
-                    *) printf '%s\n' "$changed" | grep -qxF "$ZAVET_DIR/specs/$slug.md" && continue ;;
+                    *) [ -z "$(git diff-tree -r --no-commit-id --name-only "$sha" -- ":(top)$ZAVET_DIR/specs/$slug.md")" ] || continue ;;
                 esac
                 fresh="$fresh $slug"
             done
@@ -4071,11 +4437,10 @@ cmd_check() {
         printf 'zavet check: %s commit(s) touch guarded paths without a Refs:/Supersedes: trailer — amend or rebase to add them.\n' "$violations" >&2
         rc=1
     fi
-    # Both tree-wide checks always report, so one PR shows every problem it has
-    # rather than surfacing them one merge at a time.
-    check_duplicate_ids || rc=1
-    check_errata || rc=1
-    check_generated_context "$top"
+    check_tree "$top" || rc=1
+    if [ "$unnamed" -gt 0 ]; then
+        printf 'zavet check: %s commit(s) touch guarded paths of decisions their Refs: lines do not name (warning only — add one Refs: line per decision).\n' "$unnamed" >&2
+    fi
     [ "$rc" -eq 0 ] || return 1
     if [ "$warnings" -gt 0 ]; then
         printf 'zavet check: %s commit(s) touch spec-covered paths without a Spec: trailer (warning only — keep specs current).\n' "$warnings" >&2
@@ -4197,9 +4562,18 @@ cmd_gate() {
         if [ -n "$guarded" ]; then
             if printf '%s' "$message" | grep -qE "$refs_re"; then
                 if [ "$do_emit" -eq 1 ]; then
+                    # Complied means NAMED. One trailer lets the commit through,
+                    # but crediting every decision it touched reported agents as
+                    # honoring records they never mentioned.
+                    _un=$(printf '%s\n' "$message" | uncited_ids "$guarded" "$top")
+                    # shellcheck disable=SC2086 # one word per id
+                    emit_all "guard_uncited$emit_suffix" "" $_un
+                    _named=""
                     for id in $guarded; do
-                        cmd_emit "guard_complied$emit_suffix" "$id" "" 2>/dev/null || true
+                        case " $_un " in *" $id "*) ;; *) _named="$_named $id" ;; esac
                     done
+                    # shellcheck disable=SC2086
+                    emit_all "guard_complied$emit_suffix" "" $_named
                     if printf '%s' "$message" | grep -qE "Supersedes:[[:space:]]*$id_re"; then
                         sup=$(printf '%s' "$message" | grep -oE "Supersedes:[[:space:]]*$id_re" | head -1 | grep -oE "$id_re")
                         # Suffixed like the guard kinds, even though a supersession
@@ -4212,14 +4586,14 @@ cmd_gate() {
                 fi
             else
                 if [ "$do_emit" -eq 1 ]; then
-                    for id in $guarded; do
-                        cmd_emit "guard_blocked$emit_suffix" "$id" "" 2>/dev/null || true
-                    done
+                    # shellcheck disable=SC2086 # one word per id
+                    emit_all "guard_blocked$emit_suffix" "" $guarded
                 fi
-                first=${guarded%% *}
+                # Every id, ready to paste. Suggesting only the first taught
+                # agents to cite one decision and skip the rest.
                 # shellcheck disable=SC2016
-                reasons=$(printf 'Staged changes touch paths guarded by: %s. Reference the decision in the commit message with a trailer — `Refs: %s` if the change complies with it, or `Supersedes: %s` (after recording the replacement decision via /zavet:decide) if it intentionally replaces it.' \
-                    "$guarded" "$first" "$first")
+                reasons=$(printf 'Staged changes touch paths guarded by: %s. Reference each decision the change touches with its own trailer line in the commit message:\n\n%s\n\nUse `Refs:` if the change complies, or `Supersedes:` (after recording the replacement decision via /zavet:decide) if it intentionally replaces the decision.' \
+                    "$guarded" "$(printf '%s\n' "$guarded" | tr ' ' '\n' | sed 's/^/Refs: /')")
             fi
         fi
     fi
@@ -4336,7 +4710,7 @@ cmd_decision_path() {
 # semantics the dira daemon uses for wiki badges — never on the
 # self-reported `date:`. Stale counting walks git with `:(glob)` pathspecs
 # (daemon parity); guard pressure counts tracked files through
-# normalize_glob + `case` (hook parity) — each check mirrors the consumer
+# run_match (hook parity) — each check mirrors the consumer
 # it feeds.
 cmd_audit() {
     root=$(zavet_root) || exit 1
@@ -4345,85 +4719,67 @@ cmd_audit() {
     specs_table=$(cmd_spec_paths)
     checks_table=$(cmd_checks)
 
-    # --- uncovered invariants: a record that tells an agent what to do but
-    # never says how anyone would know it still holds. Reported, not failed —
-    # plenty of real invariants are not mechanically checkable, and the point
-    # is that the record SAYS so rather than leaving it assumed.
-    each_decision "$root" | while IFS= read -r f; do
-        id=$(id_from_file "${f##*/}")
-        grep -q '^## Agent directives' "$f" 2>/dev/null || continue
-        printf '%s\n' "$checks_table" | awk -F '\t' -v i="$id" '$1 == i { found = 1 } END { exit !found }' && continue
-        printf 'uncovered-invariant\t%s\t%s\n' "$id" "$(basename "$f")"
-    done
-
-    # --- long records: the capture bar is about what a reader could not
-    # reconstruct, not about length — but a record that has grown into a
-    # feature spec is one nobody re-reads, and guards inject it verbatim.
-    each_decision "$root" | while IFS= read -r f; do
-        n=$(wc -l <"$f")
-        n=$((n + 0))
-        [ "$n" -gt 60 ] || continue
-        printf 'long-record\t%s\t%s\n' "$(id_from_file "${f##*/}")" "$n"
-    done
-
-    # --- style flags: em dashes, jargon words, inline "- **Header**:" lists,
-    # and jargon leaking into a title line. Not sentence density or reading
-    # level — neither is mechanically checkable in POSIX sh, so this stops at
-    # saying so instead of faking a check. These four stay: they are cheap,
-    # deterministic grep, and they are the patterns that actually recurred —
-    # hundreds of times each — across the consumer repos' prose.
+    # --- what one read of every record can tell:
     #
-    # glossary.md's ` — ' between term and definition is a structural field
-    # separator the template prescribes, not prose punctuation, and would
-    # skew the em-dash count. It needs no exclusion here: each_decision and
-    # each_spec only glob decisions/*.md and specs/*.md, and glossary.md
-    # lives directly under $ZAVET_DIR, so neither helper ever reaches it.
-    _jargon_re='crucial|delve|underscore(s|d|ing)?|pivotal|showcase[ds]?|leverage[ds]?|foster(s|ed|ing)?|garner(s|ed)?|substrate|harness(es)?|tapestry|testament|intricate|vibrant|nestled|seamless|holistic|synerg(y|ies)'
-    each_decision "$root" | while IFS= read -r f; do
-        key=$(id_from_file "${f##*/}")
+    # uncovered-invariant: tells an agent what to do but never says how anyone
+    # would know it still holds. Reported, not failed. Plenty of real
+    # invariants are not mechanically checkable; the record should SAY so.
+    #
+    # long-record: a record that has grown into a feature spec is one nobody
+    # re-reads.
+    #
+    # style-flag: em dashes, jargon words, inline "- **Header**:" lists, and
+    # jargon in a title. Not sentence density or reading level, which nothing
+    # here can check. glossary.md is out of scope because its ` — ' is a field
+    # separator, and neither directory below holds it.
+    _ifs=$IFS
+    IFS='
+'
+    # shellcheck disable=SC2046 # one word per line
+    set -- $(each_record "$root")
+    IFS=$_ifs
+    [ $# -eq 0 ] || printf '%s\n' "$checks_table" | LC_ALL=C awk '
+        BEGIN {
+            jargon = "crucial|delve|underscore(s|d|ing)?|pivotal|showcase[ds]?|leverage[ds]?|foster(s|ed|ing)?|garner(s|ed)?|substrate|harness(es)?|tapestry|testament|intricate|vibrant|nestled|seamless|holistic|synerg(y|ies)"
+        }
+        function flush() {
+            if (key == "") return
+            if (dec && directives && !(key in checked)) unc = unc "uncovered-invariant\t" key "\t" base "\n"
+            if (dec && lines > 60) long = long "long-record\t" key "\t" lines "\n"
+            if (dash) style = style "style-flag\t" key "\tem-dash\t" dash "\n"
+            if (words) style = style "style-flag\t" key "\tbanned-word\t" words "\n"
+            if (heads) style = style "style-flag\t" key "\tinline-header-list\t" heads "\n"
+            if (tj) style = style "style-flag\t" key "\ttitle-jargon\t1\n"
+        }
+        FILENAME == "-" { split($0, c, "\t"); if (c[1] != "") checked[c[1]] = 1; next }
+        FNR == 1 {
+            flush()
+            dec = (FILENAME ~ /\/decisions\/[^\/]*$/)
+            base = FILENAME; sub(/^.*\//, "", base); key = base; sub(/\.md$/, "", key)
+            # id_from_file, without a process per record.
+            if (dec) { split(key, p, "-"); key = p[1] "-" p[2] }
+            lines = dash = words = heads = tj = titled = directives = 0
+        }
+        {
+            lines = FNR; low = tolower($0)
+            x = $0; dash += gsub(/—/, "", x)
+            if (low ~ jargon) words++
+            if ($0 ~ /^- \*\*[^*]+\*\*:/) heads++
+            if ($0 ~ /^## Agent directives/) directives = 1
+            if (!titled && $0 ~ /^title:/) { titled = 1; tj = (low ~ jargon) }
+        }
+        END { flush(); printf "%s%s%s", unc, long, style }
+    ' - "$@"
 
-        n=$(grep -o '—' "$f" 2>/dev/null | wc -l)
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\tem-dash\t%s\n' "$key" "$n"
-
-        n=$(grep -ciE "$_jargon_re" "$f" 2>/dev/null)
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\tbanned-word\t%s\n' "$key" "$n"
-
-        n=$(grep -cE '^- \*\*[^*]+\*\*:' "$f" 2>/dev/null)
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\tinline-header-list\t%s\n' "$key" "$n"
-
-        n=$(grep '^title:' "$f" 2>/dev/null | head -1 | grep -ciE "$_jargon_re")
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\ttitle-jargon\t%s\n' "$key" "$n"
-    done
-    each_spec "$root" | while IFS= read -r f; do
-        key=${f##*/}
-        key=${key%.md}
-
-        n=$(grep -o '—' "$f" 2>/dev/null | wc -l)
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\tem-dash\t%s\n' "$key" "$n"
-
-        n=$(grep -ciE "$_jargon_re" "$f" 2>/dev/null)
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\tbanned-word\t%s\n' "$key" "$n"
-
-        n=$(grep -cE '^- \*\*[^*]+\*\*:' "$f" 2>/dev/null)
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\tinline-header-list\t%s\n' "$key" "$n"
-
-        n=$(grep '^title:' "$f" 2>/dev/null | head -1 | grep -ciE "$_jargon_re")
-        n=$((n + 0))
-        [ "$n" -gt 0 ] && printf 'style-flag\t%s\ttitle-jargon\t%s\n' "$key" "$n"
-    done
+    # The last commit of every record, from one walk of the history.
+    last_table=$(git -C "$root" -c core.quotepath=false log --format='%x02%H' --name-only -- "$ZAVET_DIR/decisions" "$ZAVET_DIR/specs" |
+        awk 'substr($0, 1, 1) == "\002" { sha = substr($0, 2); next } $0 != "" && !($0 in seen) { seen[$0] = 1; print $0 "\t" sha }')
 
     # --- stale specs: commits touching a spec's paths since the spec file
     # itself last changed. Never-committed specs are skipped (fresh).
     each_unit "$root" native | while IFS="$tab" read -r slug _; do
         [ -n "$slug" ] || continue
-        last=$(git -C "$root" log -1 --format=%H -- "$ZAVET_DIR/specs/$slug.md")
+        last=$(printf '%s\n' "$last_table" | awk -F '\t' -v p="$ZAVET_DIR/specs/$slug.md" '$1 == p { print $2; exit }')
         [ -n "$last" ] || continue
         set --
         while IFS="$tab" read -r s g; do
@@ -4490,7 +4846,7 @@ EOF
     ids=$(printf '%s\n' "$guards_table" | awk -F '\t' '!seen[$1]++ { print $1 }')
     for id in $ids; do
         rel=$(cmd_decision_path "$id" 2>/dev/null) || continue
-        last=$(git -C "$root" log -1 --format=%H -- "$rel")
+        last=$(printf '%s\n' "$last_table" | awk -F '\t' -v p="$rel" '$1 == p { print $2; exit }')
         [ -n "$last" ] || continue
         set --
         while IFS="$tab" read -r i g; do
@@ -4504,31 +4860,12 @@ EOF
 
     # --- guard pressure: how many tracked files each active guard glob
     # covers right now. No threshold here — the agent judges breadth.
-    files=$(git -C "$root" ls-files)
-    total=$(printf '%s\n' "$files" | wc -l)
-    total=$((total + 0))
-    set --
-    while IFS="$tab" read -r id glob; do
-        # shellcheck disable=SC2015
-        [ -n "$id" ] && [ -n "$glob" ] || continue
-        set -- "$@" "${id}${tab}${glob}"
-    done <<EOF
-$guards_table
-EOF
-    for entry; do
-        id=${entry%%"$tab"*}
-        glob=${entry#*"$tab"}
-        normalize_glob "$glob"
-        pat=$norm
-        matched=0
-        while IFS= read -r fpath; do
-            # shellcheck disable=SC2254
-            case "$fpath" in $pat) matched=$((matched + 1)) ;; esac
-        done <<EOF
-$files
-EOF
-        printf 'guard-pressure\t%s\t%s\t%s\t%s\n' "$id" "$glob" "$matched" "$total"
-    done
+    { printf '%s\n\001\n' "$guards_table"; git -C "$root" -c core.quotepath=false ls-files; } | awk "$ZAVET_AWK_GLOB"'
+        !body && $0 == "\001" { body = 1; next }
+        !body { globrow($0); next }
+        { total++; for (i = 1; i <= n; i++) if ($0 ~ re[i]) hits[i]++ }
+        END { for (i = 1; i <= n; i++) print "guard-pressure\t" key[i] "\t" glob[i] "\t" hits[i] + 0 "\t" total + 0 }
+    '
 }
 
 # Replace the lines between two markers in $1 with the contents of $4.
@@ -4651,11 +4988,14 @@ cmd_index() {
     idx="$root/$ZAVET_DIR/INDEX.md"
     [ -f "$idx" ] || die "missing $idx"
     blockfile="$idx.block.$$"
-    cmd_list | sort | awk -F '\t' '{
+    lineage_table "$root" | sort | awk -F '\t' '{
+        title = $7
         line = "- **" $1 "**"
-        if ($3 != "") line = line " — " $3
-        line = line " (" $2 ")"
-        print line
+        if (title != "") line = line " — " title
+        note = $2
+        if ($2 == "superseded" && $3 != $1) note = "superseded by " $3
+        else if ($4 != "-") note = note ", read with " $4
+        print line " (" note ")"
     }' >"$blockfile"
     replace_block "$idx" "$MARK_START" "$MARK_END" "$blockfile"
     rm -f "$blockfile"
@@ -4717,62 +5057,150 @@ cmd_index() {
 
 # The payload itself — one builder, so the two files and the hook cannot
 # disagree about what this repo has decided.
-ctx_payload() { # $1 = root, $2 = "hook" | "file"
-    _root=$1
-    # `_ctxmode`, not `_mode`: this function calls cmd_list/cmd_specs_native, which
-    # assign `_mode` themselves. They happen to run inside `$( )` today, so the
-    # assignment cannot leak back — but that is a property of the call sites,
-    # not of the name, and the guard section below would vanish silently the day
-    # one of them is called without a subshell.
-    _ctxmode=$2
-    if [ -f "$_root/$ZAVET_DIR/RULES.md" ]; then
-        printf '### Standing rules\n\n'
-        # RULES.md is also a document in its own right, so it opens with its own
-        # `# Standing rules` heading. Embedded here that heading is both a
-        # duplicate of the one above and an H1 in the middle of a file, which
-        # ends the section every following heading was meant to sit inside.
-        # Drop a leading top-level heading and the blank line after it; a
-        # RULES.md that starts straight into prose is passed through untouched.
-        awk 'NR == 1 && /^# / { skip = 1; next }
-             skip && NF == 0 { skip = 0; next }
-             { skip = 0; print }' "$_root/$ZAVET_DIR/RULES.md"
-        printf '\n'
+#
+# In parts, because a harness caps each hook's output on its own. Claude Code
+# keeps 10,000 characters and replaces anything longer with a 2,000 character
+# preview of its start, so one long payload delivered the first rules and no
+# decisions at all. Each part below stays under its budget whatever the repo
+# holds, and says so when it had to leave something out.
+#
+# Bytes, not characters: bytes are never fewer, so the budget holds in any
+# script.
+ZAVET_CTX_RULES=9000
+ZAVET_CTX_DECISIONS=9000
+ZAVET_CTX_SPECS=9000
+ZAVET_CTX_SUBAGENT=4000
+
+# Pass stdin through, up to $1 bytes of whole lines, then name where the rest is.
+ctx_clamp() { # $1 = bytes, $2 = what to say when lines were dropped
+    LC_ALL=C awk -v max="$1" -v tail="$2" '
+        cut { next }
+        { size += length($0) + 1 }
+        size > max - length(tail) - 2 { cut = 1; next }
+        { print }
+        END { if (cut) print "\n" tail }
+    '
+}
+
+ctx_payload() { # $1 = root, $2 = "hook" | "file", $3 = all | rules | decisions | specs
+    case "$3" in all | rules) ctx_rules "$1" "$2" ;; esac
+    case "$3" in all | decisions) ctx_decisions "$1" "" "$2" ;; esac
+    case "$3" in all | specs) ctx_specs "$1" "$2" ;; esac
+}
+
+ctx_rules() { # $1 = root, $2 = mode
+    {
+        if [ -f "$1/$ZAVET_DIR/RULES.md" ]; then
+            printf '### Standing rules\n\n'
+            # RULES.md is also a document in its own right, so it opens with its
+            # own `# Standing rules` heading. Embedded here that heading is both
+            # a duplicate of the one above and an H1 in the middle of a file,
+            # which ends the section every following heading was meant to sit
+            # inside. Drop a leading top-level heading and the blank line after
+            # it; a RULES.md that starts straight into prose passes untouched.
+            awk 'NR == 1 && /^# / { skip = 1; next }
+                 skip && NF == 0 { skip = 0; next }
+                 { skip = 0; print }' "$1/$ZAVET_DIR/RULES.md"
+            printf '\n'
+        fi
+        rule_ctx "$1" "$2"
+    } | if [ "$2" = hook ]; then
+        ctx_clamp "$ZAVET_CTX_RULES" "$ZAVET_RULES_CUT"
+    else
+        cat
     fi
-    rule_ctx "$_root" "$_ctxmode"
-    _decisions=$(cd -- "$_root" && cmd_list 2>/dev/null)
-    if [ -n "$_decisions" ]; then
-        printf '### Recorded decisions (read the file before changing guarded code; ask /zavet:why)\n\n'
-        printf '%s\n' "$_decisions" | sort | awk -F '\t' '{
-            line = "- " $1
-            if ($3 != "") line = line " — " $3
-            line = line " (" $2 ")"
-            print line
-        }'
-    fi
-    _specs=$(cd -- "$_root" && cmd_specs_native 2>/dev/null)
-    if [ -n "$_specs" ]; then
-        printf '\n### Living specs (%s/specs/ — keep current while you work)\n\n' "$ZAVET_DIR"
-        printf '%s\n' "$_specs" | sort | awk -F '\t' '{
-            line = "- " $1
-            if ($5 != "") line = line " — " $5
-            print line " (" $2 ", " $3 ")"
-        }'
-    fi
-    printf '\nCapture bar: record non-obvious choices a future reader could not reconstruct — micro-decisions as commit trailers (Why:/Rejected:/Constraint:/Refs:), structural ones via /zavet:decide.\n'
-    # shellcheck disable=SC2016
-    printf 'Spec maintenance (do this as part of normal work, no command needed): when implementing or changing a feature, update its covering spec in %s/specs/ — or create one from %s/.spec-template.md (origin: session) for substantial new features — reference the decisions involved, and add a `Spec: <slug>` trailer to the commit.\n' \
-        "$ZAVET_DIR" "$ZAVET_DIR"
-    sdlc_ctx "$_root" "$_ctxmode"
-    # Only the file form says this. On Claude Code and Grok Build a guarded edit
-    # is denied and the record shown, so telling the agent to go look would be
-    # noise; everywhere else nothing stops it, and checking by hand is the only
-    # thing standing between it and silently contradicting a decision.
-    if [ "$_ctxmode" = "file" ]; then
-        printf '\n### Guards are not enforced by every harness\n\n'
+}
+
+# The decision index, sized to fit and grouped by the code it is about.
+#
+# Only records that hold today: a superseded title in the list reads as a rule.
+# Grouping by guarded directory lets an agent find its area without knowing any
+# id. Titles shorten before entries drop, and ids are never dropped silently.
+ctx_decisions() { # $1 = root, $2 = byte budget (default: the session one), $3 = "file" for a generated file
+    _budget=${2:-$ZAVET_CTX_DECISIONS}
+    # Claude Code puts the plugin on PATH. Whoever reads the file form has only
+    # the vendored copy.
+    _cli=zavet
+    [ "${3:-}" != file ] || _cli=$ZAVET_BIN_REL
+    lineage_table "$1" | awk -F '\t' '
+        function area(g,    n, a, i, out) {
+            if (g == "-") return "whole repo"
+            sub(/\001.*$/, "", g); sub(/[*?[].*$/, "", g); sub(/\/?[^\/]*$/, "", g)
+            if (g == "") return "repo root"
+            n = split(g, a, "/"); out = a[1]
+            for (i = 2; i <= n && i <= 3; i++) out = out "/" a[i]
+            return out
+        }
+        {
+            print ($2 == "superseded" ? 1 : 0) "\t" area($6) "\t" $1 "\t" $2 "\t" $4 "\t" $7
+        }
+    ' | LC_ALL=C sort -t "$(printf '\t')" -k1,1 -k2,2 -k3,3 | LC_ALL=C awk -F '\t' -v max="$_budget" -v dir="$ZAVET_DIR" -v cli="$_cli" '
+        function clip(s, n) {
+            if (length(s) <= n) return s
+            s = substr(s, 1, n); sub(/ [^ ]*$/, "", s)
+            return s "…"
+        }
+        function render(n,    i, out, last, t) {
+            out = ""; last = ""
+            for (i = 1; i <= cnt; i++) {
+                if (ar[i] != last) { out = out (i > 1 ? "\n" : "") (n ? "" : "- ") ar[i] ":" (n ? "\n" : ""); last = ar[i] }
+                if (!n) { out = out " " id[i]; continue }
+                t = clip(ti[i], n)
+                out = out "- " id[i] (t == "" ? "" : " — " t) note[i] "\n"
+            }
+            return out (n ? "" : "\n")
+        }
+        $1 == 1 { old++; next }
+        {
+            ar[++cnt] = $2; id[cnt] = $3; ti[cnt] = $6
+            note[cnt] = ($4 == "active" ? "" : " (" $4 ")") ($5 == "-" ? "" : " (read with " $5 ")")
+        }
+        END {
+            if (cnt + old == 0) exit
+            head = "### Recorded decisions, by the code they guard (" cnt " in force)\n\nRead the record before changing code it guards. `" cli " search <words>` finds one, `" cli " lineage <id>` says what holds today, `" cli " area <path>` lists everything about a path.\n\n"
+            foot = old ? "\nNot listed: " old " superseded. " dir "/INDEX.md has them, with what replaced each.\n" : ""
+            split("400 90 60 40 0", size, " ")
+            for (k = 1; k <= 5; k++) {
+                body = render(size[k] + 0)
+                if (length(head) + length(body) + length(foot) <= max) break
+            }
+            printf "%s%s%s\n", head, body, foot
+        }
+    ' | ctx_clamp "$((_budget + 500))" "(cut to fit: read $ZAVET_DIR/INDEX.md for the rest)"
+}
+
+ctx_specs() { # $1 = root, $2 = mode
+    {
+        _specs=$(cd -- "$1" && cmd_specs_native 2>/dev/null)
+        if [ -n "$_specs" ]; then
+            printf '### Living specs (%s/specs/ — keep current while you work)\n\n' "$ZAVET_DIR"
+            printf '%s\n' "$_specs" | sort | awk -F '\t' '{
+                line = "- " $1
+                if ($5 != "") line = line " — " $5
+                print line " (" $2 ", " $3 ")"
+            }' | ctx_clamp 5000 "(cut to fit: ls $ZAVET_DIR/specs for the rest)"
+        fi
+        printf '\nCapture bar: record non-obvious choices a future reader could not reconstruct — micro-decisions as commit trailers (Why:/Rejected:/Constraint:/Refs:), structural ones via /zavet:decide.\n'
         # shellcheck disable=SC2016
-        printf 'Before you edit a file, run `%s match <path>` (repo-relative). If it prints\n' "$ZAVET_BIN_REL"
-        printf 'decision ids, open each record and honor it — or supersede it explicitly via\n'
-        printf '/zavet:decide. Never work around a guard by re-wording the change.\n'
+        printf 'Spec maintenance (do this as part of normal work, no command needed): when implementing or changing a feature, update its covering spec in %s/specs/ — or create one from %s/.spec-template.md (origin: session) for substantial new features — reference the decisions involved, and add a `Spec: <slug>` trailer to the commit.\n' \
+            "$ZAVET_DIR" "$ZAVET_DIR"
+        sdlc_ctx "$1" "$2"
+        # Only the file form says this. On Claude Code and Grok Build a guarded
+        # edit is denied and the record shown, so telling the agent to go look
+        # would be noise; everywhere else nothing stops it, and checking by hand
+        # is the only thing standing between it and silently contradicting a
+        # decision.
+        if [ "$2" = "file" ]; then
+            printf '\n### Guards are not enforced by every harness\n\n'
+            # shellcheck disable=SC2016
+            printf 'Before you edit a file, run `%s match <path>` (repo-relative). If it prints\n' "$ZAVET_BIN_REL"
+            printf 'decision ids, open each record and honor it — or supersede it explicitly via\n'
+            printf '/zavet:decide. Never work around a guard by re-wording the change.\n'
+        fi
+    } | if [ "$2" = hook ]; then
+        ctx_clamp "$ZAVET_CTX_SPECS" "(cut to fit: see $ZAVET_DIR/specs)"
+    else
+        cat
     fi
 }
 
@@ -4799,7 +5227,7 @@ ctx_render_rules() { # $1 = root
     # shellcheck disable=SC2016
     printf '<!-- generated by `zavet rules` — do not edit; edit %s/RULES.md instead -->\n\n' "$ZAVET_DIR"
     printf '# Zavet knowledge layer (this repo records decisions in %s/)\n\n' "$ZAVET_DIR"
-    ctx_payload "$1" file
+    ctx_payload "$1" file all
 }
 
 # The zavet section of AGENTS.md, for every harness that reads AGENTS.md and has
@@ -4812,7 +5240,7 @@ ctx_render_agents_block() { # $1 = root
     printf 'records themselves, never this text. On Claude Code and Grok Build the same\n'
     printf 'content arrives live at session start — if you are on one of those, this is a\n'
     printf 'duplicate, not a second and conflicting instruction.\n\n'
-    ctx_payload "$1" file
+    ctx_payload "$1" file all
 }
 
 # The whole expected AGENTS.md: the block substituted into whatever is there
@@ -4915,11 +5343,205 @@ cmd_agents_md() { ctx_cmd agents-md ctx_render_agents_md "$ZAVET_AGENTS_MD" "$@"
 # The SessionStart payload, on stdout, for the one harness that can inject it.
 # Same builder as the two generated files, so what Claude Code is told at
 # session start and what everyone else reads from disk cannot drift.
+#
+# `--part` prints one part, so three hooks can each stay under a harness's
+# per-hook cap. Bare prints all of them.
 cmd_context() {
+    _part=all
+    case "${1:-}" in
+        "") ;;
+        --part)
+            case "${2:-}" in
+                rules | decisions | specs) _part=$2 ;;
+                *) die "usage: zavet context [--part rules|decisions|specs]" ;;
+            esac
+            ;;
+        *) die "usage: zavet context [--part rules|decisions|specs]" ;;
+    esac
     top=$(repo_toplevel) || return 0
     [ -d "$top/$ZAVET_DIR" ] || return 0
-    printf '## Zavet knowledge layer (this repo records decisions in %s/)\n\n' "$ZAVET_DIR"
-    ctx_payload "$top" hook
+    case "$_part" in
+        all | rules) printf '## Zavet knowledge layer (this repo records decisions in %s/)\n\n' "$ZAVET_DIR" ;;
+    esac
+    ctx_payload "$top" hook "$_part"
+}
+
+# Ranked search over decisions and specs: BM25, the usual text ranking.
+#
+# In the script because agents already grep .zavet/, so the better tool has to
+# be as close as grep is. A title counts four times, guards and directives
+# twice. A record that no longer holds is found but ranks under what replaced
+# it, and says so.
+#
+#   score  id  state  path  title
+cmd_search() {
+    _use="usage: zavet search [--limit N] [--path <file>]... <words>"
+    _limit=10
+    _paths=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --limit)
+                [ $# -ge 2 ] || die "--limit needs a value"
+                case "$2" in '' | *[!0-9]*) die "--limit needs a number" ;; esac
+                _limit=$2
+                shift 2
+                ;;
+            --path)
+                [ $# -ge 2 ] || die "--path needs a value"
+                _paths="$_paths${2#./}
+"
+                shift 2
+                ;;
+            --) shift; break ;;
+            -*) die "$_use" ;;
+            *) break ;;
+        esac
+    done
+    [ $# -ge 1 ] || die "$_use"
+    root=$(zavet_root)
+    _q=$*
+    # Specs in the shape of a lineage_table row, so both read alike.
+    _known=$(
+        lineage_table "$root"
+        cmd_specs_native | awk -F '\t' -v dir="$ZAVET_DIR/specs/" '{ print $1 "\tspec\t" $1 "\t-\t" dir $1 ".md\t-\t" $5 }'
+    )
+    _ifs=$IFS
+    IFS='
+'
+    # shellcheck disable=SC2046 # one word per line
+    set -- $(each_record "$root")
+    IFS=$_ifs
+    [ $# -gt 0 ] || return 0
+    printf '%s\n' "$_known" | ZAVET_Q=$_q ZAVET_PATHS=$_paths LC_ALL=C awk -v root="$root/" "$ZAVET_AWK_GLOB"'
+        # Plural and verb endings, so "guards" finds "guard". Crude on
+        # purpose: both sides go through it, so it only has to be consistent.
+        function stem(x) {
+            if (length(x) > 5 && x ~ /ing$/) sub(/ing$/, "", x)
+            else if (length(x) > 4 && x ~ /ies$/) sub(/ies$/, "y", x)
+            else if (length(x) > 4 && x ~ /ed$/) sub(/ed$/, "", x)
+            else if (length(x) > 3 && x ~ /s$/ && x !~ /ss$/) sub(/s$/, "", x)
+            if (length(x) > 4) sub(/e$/, "", x)
+            return x
+        }
+        function add(text, w,    n, a, i, x) {
+            text = tolower(text); gsub(/[^a-z0-9\200-\377]+/, " ", text)
+            n = split(text, a, " ")
+            for (i = 1; i <= n; i++) {
+                if (length(a[i]) < 2) continue
+                len[doc] += w; all += w
+                x = stem(a[i])
+                if (x in want) { if (!((doc, x) in tf)) df[x]++; tf[doc, x] += w }
+            }
+        }
+        BEGIN {
+            split("a an and are as at be by did do does for from have how in instead is it no not of on or our should that the then there this to use using we what when where which why with you", sw, " ")
+            for (i in sw) stop[sw[i]] = 1
+            q = tolower(ENVIRON["ZAVET_Q"]); gsub(/[^a-z0-9\200-\377]+/, " ", q)
+            n = split(q, a, " ")
+            for (i = 1; i <= n; i++) if (length(a[i]) > 1 && !(a[i] in stop)) want[stem(a[i])] = 1
+            np = split(ENVIRON["ZAVET_PATHS"], file, "\n") - 1
+            for (i = 1; i <= np; i++) if (index(file[i], root) == 1) file[i] = substr(file[i], length(root) + 1)
+            OFS = "\t"
+        }
+        FILENAME == "-" {
+            split($0, c, "\t")
+            id[c[5]] = c[1]; ti[c[5]] = c[7]
+            st[c[5]] = (c[2] == "superseded" ? (c[3] == c[1] ? "retired" : "superseded by " c[3]) : c[2]) (c[4] == "-" ? "" : ", read with " c[4])
+            old[c[5]] = (c[2] == "superseded")
+            if (np > 0 && c[2] == "active") {
+                m = split(c[6], g, "\001")
+                for (i = 1; i <= m; i++) { x = globre(g[i]); for (j = 1; j <= np; j++) if (file[j] ~ x) guards[c[5]] = 1 }
+            }
+            next
+        }
+        FNR == 1 {
+            doc = substr(FILENAME, length(root) + 1); docs[++ndoc] = doc; fm = ($0 ~ /^---[ \t\r]*$/); w = 1
+            # A record the parser rejected has no row, only a file name.
+            if (!(doc in id)) { x = doc; sub(/^.*\//, "", x); sub(/\.md$/, "", x); id[doc] = x; st[doc] = "unreadable" }
+            add(id[doc], 4); add(ti[doc], 4)
+            if (fm) next
+        }
+        fm && /^---[ \t\r]*$/ { fm = 0; next }
+        fm { if (/^[ \t]*-[ \t]/) add($0, 2); next }
+        /^## / { w = ($0 ~ /^## (Agent directives|Decision)/) ? 2 : 1 }
+        { add($0, w) }
+        END {
+            avg = ndoc ? all / ndoc : 1
+            for (d = 1; d <= ndoc; d++) {
+                doc = docs[d]; s = 0
+                for (x in want) if ((doc, x) in tf) {
+                    f = tf[doc, x]
+                    s += log(1 + (ndoc - df[x] + 0.5) / (df[x] + 0.5)) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * len[doc] / avg))
+                }
+                # What guards the file being asked about comes first, whatever the
+                # words score: that is a fact, and the words are a guess.
+                if (s > 0 || doc in guards) printf "%d\t%.2f\t%s\t%s\t%s\t%s\n", (doc in guards), (old[doc] ? s * 0.5 : s), id[doc], st[doc], doc, ti[doc]
+            }
+        }
+    ' - "$@" | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2gr -k3,3 | cut -f 2- | head -n "$_limit"
+}
+
+# Everything recorded about one path: the decisions in force, what they
+# replaced, and the specs that cover it. The path may be a file or a directory;
+# a directory also lists decisions guarding something inside it, and `.` lists
+# everything.
+cmd_area() {
+    [ $# -eq 1 ] || die "usage: zavet area <path>"
+    root=$(zavet_root)
+    _path=${1#./}
+    _path=${_path%/}
+    _path=${_path#"$root"/}
+    case "$_path" in "" | "$root") _path=. ;; esac
+    # Native and source-backed: cmd_spec_paths below lists both.
+    _specs=$(cmd_specs | cut -f 1,5)
+    {
+        # What a directory holds, so a guard like src/*/x.rs is found from src/a.
+        [ "$_path" = . ] ||
+            git -C "$root" -c core.quotepath=false ls-files -- ":(literal)$_path" 2>/dev/null
+        printf '\001\n'
+        lineage_table "$root"
+        printf '\001\n'
+        cmd_spec_paths
+        printf '\001\n%s\n' "$_specs"
+    } | ZAVET_REL=$_path awk -F '\t' "$ZAVET_AWK_GLOB"'
+        function covers(g,    b, x, i) {
+            if (rel == ".") return 1
+            x = globre(g)
+            if (rel ~ x) return 1
+            b = g; sub(/[*?[].*$/, "", b)
+            if (index(b, rel "/") == 1) return 1
+            for (i = 1; i <= nf; i++) if (file[i] ~ x) return 1
+            return 0
+        }
+        BEGIN { rel = ENVIRON["ZAVET_REL"] }
+        $0 == "\001" { part++; next }
+        !part { file[++nf] = $0; next }
+        part == 1 {
+            title[$1] = $7; path[$1] = $5; stat[$1] = $2; cur[$1] = $3; rw[$1] = $4
+            n = split($6, g, "\001"); order[++no] = $1
+            for (i = 1; i <= n; i++) if (g[i] != "-" && covers(g[i])) { hit[$1] = 1; break }
+            next
+        }
+        part == 2 { if (!($1 in sp) && covers($2)) sp[$1] = 1; next }
+        $1 in sp { spec = spec "- " $1 ($2 == "" ? "" : " — " $2) "\n" }
+        END {
+            print "# " rel
+            for (i = 1; i <= no; i++) {
+                d = order[i]
+                if (!(d in hit)) continue
+                if (stat[d] == "superseded") { past = past "- " d " — " title[d] (cur[d] == d ? " (retired)" : " (now " cur[d] ")") "\n"; continue }
+                now = now "- " d " — " title[d] (stat[d] == "active" ? "" : " (" stat[d] ")") "\n  " path[d] "\n"
+                if (rw[d] != "-") {
+                    m = split(rw[d], r, " ")
+                    for (j = 1; j <= m; j++) now = now "  read with " r[j] " — " title[r[j]] "\n"
+                }
+            }
+            if (now == "" && past == "" && spec == "") { print "\nNothing recorded."; exit }
+            if (now != "") printf "\n## In force\n\n%s", now
+            if (past != "") printf "\n## Replaced\n\n%s", past
+            if (spec != "") printf "\n## Specs\n\n%s", spec
+        }
+    '
 }
 
 # ------------------------------------------------------------------- hooks --
@@ -4945,16 +5567,68 @@ cmd_context() {
 # so rather than branch per flavor for reads, try the spellings in order. Reads
 # are safe to guess at; WRITES are not, which is why the deny envelope is
 # chosen by explicit flavor instead (see cmd_deny).
-hook_field() { # $1 = json, $2... = jq expressions
+#
+# `?` on each: a harness that sends tool_input as a string must not take the
+# spellings after it down too.
+hook_field() { # $1 = json, $2... = jq expressions, first non-empty wins
     _json=$1
     shift
-    for _e in "$@"; do
-        _v=$(printf '%s' "$_json" | jq -r "$_e // empty" 2>/dev/null) || continue
-        [ -n "$_v" ] || continue
-        printf '%s' "$_v"
-        return 0
-    done
-    return 1
+    _q=""
+    for _e in "$@"; do _q="$_q${_q:+, }($_e)?"; done
+    _v=$(printf '%s' "$_json" | jq -r "[$_q] | map(select(. != null and . != \"\")) | first // empty" 2>/dev/null) || return 1
+    [ -n "$_v" ] || return 1
+    printf '%s' "$_v"
+}
+
+# The fields every file hook needs, in one jq: _file, _session, _agent.
+#
+# The session and agent ids name a state file, so both keep to a safe charset.
+hook_file_fields() { # $1 = json
+    _nl='
+'
+    _v=$(printf '%s' "$1" | jq -r '
+        def s: if type == "string" then gsub("[\n\r]"; " ") else "" end;
+        def safe: s | gsub("[^A-Za-z0-9_-]"; "_");
+        ((.tool_input // .toolInput // {}) | if type == "object" then . else {} end) as $i |
+        (($i.file_path // $i.notebook_path // $i.path // .file_path // .path) | s),
+        ((.session_id // .sessionId // .conversation_id // "nosession") | safe),
+        ((.agent_id // "") | safe)' 2>/dev/null) || return 1
+    _file=${_v%%"$_nl"*}
+    _v=${_v#*"$_nl"}
+    _session=${_v%%"$_nl"*}
+    # Command substitution drops the trailing newline an empty agent leaves.
+    case "$_v" in
+        *"$_nl"*) _agent=${_v#*"$_nl"} ;;
+        *) _agent="" ;;
+    esac
+}
+
+# Where "already shown" is remembered. Per agent, not per session: a subagent
+# has its own context, so what one read, the others never saw.
+hook_state() { # $1 = kind
+    printf '%s/zavet-%s-%s%s' "${TMPDIR:-/tmp}" "$1" "$_session" "${_agent:+--$_agent}"
+}
+
+# The active decisions guarding one path, as lineage_table rows.
+guard_rows() { # $1 = root, $2 = repo-relative path
+    lineage_table "$1" | ZAVET_REL=$2 awk -F '\t' "$ZAVET_AWK_GLOB"'
+        BEGIN { rel = ENVIRON["ZAVET_REL"] }
+        # The literal start of a glob rules out nearly all of them, for less
+        # than it costs to build the regex.
+        function near(g) { sub(/[*?[\\].*$/, "", g); return index(rel, g) == 1 }
+        $2 == "active" && $6 != "-" {
+            m = split($6, g, "\001")
+            for (i = 1; i <= m; i++) if (near(g[i]) && rel ~ globre(g[i])) { print; next }
+        }
+    '
+}
+
+# The rows on stdin whose id is not in the state file $1.
+rows_not_in() {
+    awk -F '\t' -v seen="$1" '
+        BEGIN { while ((getline l < seen) > 0) s[l] = 1 }
+        !($1 in s)
+    '
 }
 
 # Which harness is calling.
@@ -5000,6 +5674,13 @@ hook_resolve_path() { # $1 = file path
     done
     _phys=$(cd -- "$_p" 2>/dev/null && pwd -P) || return 1
     _file="$_phys$_suffix"
+    # Most reads and edits are in a repo without zavet. Find that out before
+    # starting git.
+    _up=$_phys
+    while [ ! -d "$_up/$ZAVET_DIR" ]; do
+        [ -n "$_up" ] || return 1
+        _up=${_up%/*}
+    done
     _root=$(cd -- "$_phys" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || return 1
     [ -n "$_root" ] || return 1
     [ -d "$_root/$ZAVET_DIR" ] || return 1
@@ -5019,87 +5700,153 @@ hook_resolve_path() { # $1 = file path
 # so the common case is unchanged.
 ZAVET_GUARD_BUDGET=120
 
+# The active decisions guarding the file a tool call names: sets _root, _rel and
+# _rows, plus the session fields, and moves to the root. Fails when there is
+# nothing to say. Call it directly, since a subshell would lose all of that.
+hook_guarded_rows() { # $1 = json
+    hook_file_fields "$1" || return 1
+    [ -n "$_file" ] || return 1
+    _rp=$(hook_resolve_path "$_file") || return 1
+    _tab=$(printf '\t')
+    _root=${_rp%%"$_tab"*}
+    _rel=${_rp#*"$_tab"}
+    cd -- "$_root" 2>/dev/null || return 1
+    _rows=$(guard_rows "$_root" "$_rel" 2>/dev/null)
+    [ -n "$_rows" ]
+}
+
 # Teach-before-change: the first time this session that a guarded path is
 # touched, deny once and return the record as the reason. The agent reads it and
 # retries informed; later edits under the same decision pass silently.
 hook_guard_edit() { # $1 = json, $2 = flavor
-    _file=$(hook_field "$1" '.tool_input.file_path' '.tool_input.notebook_path' \
-        '.toolInput.file_path' '.toolInput.notebook_path' '.toolInput.path' \
-        '.file_path' '.path') || return 0
-    _session=$(hook_field "$1" '.session_id' '.sessionId' '.conversation_id') || _session="nosession"
-    # The session id names a temp file — keep it to a safe charset.
-    _session=$(printf '%s' "$_session" | sed 's/[^A-Za-z0-9_-]/_/g')
+    hook_guarded_rows "$1" || return 0
+    _state=$(hook_state shown)
+    # Everything relevant was already shown to this agent: allow silently.
+    _rows=$(printf '%s\n' "$_rows" | rows_not_in "$_state")
+    [ -n "$_rows" ] || return 0
 
-    _rp=$(hook_resolve_path "$_file") || return 0
-    _tab=$(printf '\t')
-    _root=${_rp%%"$_tab"*}
-    _rel=${_rp#*"$_tab"}
+    # Remember first, deny second. If the state cannot be written the retry
+    # would be denied again, forever, so the edit goes through and the record
+    # travels beside it, where the harness has a channel for that.
+    _ids=$(printf '%s\n' "$_rows" | cut -f 1)
+    _held=1
+    { printf '%s\n' "$_ids" >>"$_state"; } 2>/dev/null || _held=0
+    [ "$_held" = 1 ] || [ "$2" = claude ] || return 0
 
-    _matches=$(cd -- "$_root" && cmd_match "$_rel" 2>/dev/null)
-    [ -n "$_matches" ] || return 0
-
-    _state="${TMPDIR:-/tmp}/zavet-shown-${_session}"
-    _fresh=""
-    for _id in $_matches; do
-        grep -qx "$_id" "$_state" 2>/dev/null && continue
-        _fresh="$_fresh $_id"
-    done
-    # Everything relevant was already shown this session: allow silently.
-    [ -n "${_fresh# }" ] || return 0
-
-    _total=0
-    _n=0
-    for _id in $_fresh; do
-        _n=$((_n + 1))
-        _p=$(cd -- "$_root" && cmd_decision_path "$_id" 2>/dev/null) || continue
-        _c=$(wc -l <"$_root/$_p" 2>/dev/null) || continue
-        _total=$((_total + _c))
-    done
-    _full=1
-    [ "$_n" -le 1 ] || _full=0
-    [ "$_total" -le "$ZAVET_GUARD_BUDGET" ] || _full=0
-
-    # One errata/list read for the whole loop: id<TAB>corrected-by, id<TAB>title.
-    _errata=$(cd -- "$_root" && cmd_errata 2>/dev/null) || _errata=""
-    _titles=$(cd -- "$_root" && cmd_list 2>/dev/null) || _titles=""
-
-    _reason=""
-    for _id in $_fresh; do
-        printf '%s\n' "$_id" >>"$_state" 2>/dev/null || true
-        (cd -- "$_root" && cmd_emit guard_shown "$_id" "$_rel") 2>/dev/null || true
-        _path=$(cd -- "$_root" && cmd_decision_path "$_id" 2>/dev/null) || continue
-
-        # A correction is louder than the record: a reader who stops before it
-        # leaves with a claim its own author has documented as wrong.
-        _fixed=$(printf '%s\n' "$_errata" | awk -F'\t' -v i="$_id" '$1 == i { print $2; exit }')
-        _banner=""
-        [ -z "$_fixed" ] || _banner=$(printf '\n!! CORRECTED BY %s — one claim in this record is wrong. Read %s too.' "$_fixed" "$_fixed")
-
-        if [ "$_full" -eq 1 ]; then
-            _body=$(cat -- "$_root/$_path" 2>/dev/null) || continue
-            _reason=$(printf '%s\n\n=== %s guards %s (%s) ===%s\n%s' "$_reason" "$_id" "$_rel" "$_path" "$_banner" "$_body")
-        else
-            _title=$(printf '%s\n' "$_titles" | awk -F'\t' -v i="$_id" '$1 == i { print $3; exit }')
-            _dir=$(cd -- "$_root" && cmd_section "$_id" "Agent directives" 2>/dev/null)
-            [ -n "$_dir" ] || _dir="  (no ## Agent directives section — read the record)"
-            _reason=$(printf '%s\n\n=== %s · %s ===\n%s%s\n%s\n(directives only — read %s for the reasoning)' \
-                "$_reason" "$_id" "$_title" "$_banner" "${_banner:+
-}" "$_dir" "$_path")
-        fi
-    done
-
-    if [ "$_full" -eq 1 ]; then
-        _lead='This path is guarded by recorded decision(s) you have not seen this session. Read them, honor their constraints (or supersede them via /zavet:decide), then retry the edit — it will be allowed.'
+    _reason=$(printf '%s\n' "$_rows" | guard_text "$_rel" "$ZAVET_GUARD_BUDGET" "$_held")
+    if [ "$_held" = 1 ]; then
+        cmd_deny --format "$2" "$_reason"
     else
-        _lead='This path is guarded by several recorded decisions you have not seen this session. Their DIRECTIVES are below; each record path is named if you need the reasoning. Honor them (or supersede via /zavet:decide), then retry the edit — it will be allowed.'
+        hook_context PreToolUse "$_reason"
     fi
-    cmd_deny --format "$2" "$(printf '%s\n%s' "$_lead" "$_reason")"
+    # shellcheck disable=SC2086 # one word per id
+    emit_all guard_shown "$_rel" $_ids
     return 0
+}
+
+# What the agent reads when an edit is held: the lineage_table rows on stdin,
+# as records (one short one) or as their directives (several, or a long one).
+#
+# Clamped below the 10,000 characters a harness will show. Over that Claude
+# Code keeps the first 2,000, so the last decisions would vanish unannounced.
+guard_text() { # $1 = path being edited, $2 = line budget, $3 = 1 when the edit is held; cwd = repo root
+    ZAVET_REL=$1 awk -F '\t' -v budget="$2" -v held="$3" '
+        function body(path,    l, out) {
+            out = ""
+            size = 0
+            while ((getline l < path) > 0) { out = out l "\n"; size++ }
+            close(path)
+            return out
+        }
+        function directives(path,    l, on, h, out) {
+            out = ""; on = 0
+            while ((getline l < path) > 0) {
+                if (l ~ /^## /) { h = substr(l, 4); sub(/[ \t\r]+$/, "", h); on = (h == "Agent directives"); continue }
+                if (on && l !~ /^[ \t\r]*$/) out = out l "\n"
+            }
+            close(path)
+            return out == "" ? "  (no ## Agent directives section, so read the record)\n" : out
+        }
+        { n++; id[n] = $1; rw[n] = $4; path[n] = $5; title[n] = $7 }
+        END {
+            rel = ENVIRON["ZAVET_REL"]
+            if (n == 1) { whole = body(path[1]); full = (size <= budget) }
+            # Every id up front: the text below may be cut to fit, and all of
+            # them count as shown once this has been printed.
+            for (i = 1; i <= n; i++) ids = ids (i > 1 ? ", " : "") id[i]
+            print "This path is guarded by " (n == 1 ? "a recorded decision" : n " recorded decisions") " you have not seen this session" (n > 1 ? ": " ids : "") ". " \
+                (full ? "Read it" : "The directives are below, with the path of each record") ". Honor " (n == 1 ? "it" : "them") \
+                ", or supersede via /zavet:decide" (held ? ", then retry the edit: it will be allowed." : ". The edit was NOT held: zavet could not write its state file, so check the change against this now.")
+            for (i = 1; i <= n; i++) {
+                print "\n=== " id[i] " · " title[i] " (" path[i] ") ==="
+                # Louder than the record: a reader who stops before it leaves
+                # with a claim a later record has already corrected.
+                if (rw[i] != "-") print "!! READ WITH " rw[i] ": corrected or amended by " (rw[i] ~ / / ? "these" : "this") " later. Where they differ, the later record holds."
+                printf "%s", (full ? whole : directives(path[i]))
+            }
+        }
+    ' | ctx_clamp 9000 "(cut to fit: open the records with zavet decision-path <id>)"
+}
+
+# After a file is read: name the decisions that guard it, once per agent.
+#
+# Titles only. An agent reads far more than it edits, so the directives wait
+# for the edit, which still holds until they have been read. What this buys is
+# the plan: the agent knows a decision exists before it designs around it.
+hook_note_read() { # $1 = json, $2 = flavor
+    [ "$2" = claude ] || return 0
+    hook_guarded_rows "$1" || return 0
+    case "$_rel" in "$ZAVET_DIR"/*) return 0 ;; esac
+    _shown=$(hook_state shown)
+    _noted=$(hook_state noted)
+    _rows=$(printf '%s\n' "$_rows" | rows_not_in "$_shown" | rows_not_in "$_noted")
+    [ -n "$_rows" ] || return 0
+    { printf '%s\n' "$_rows" | cut -f 1 >>"$_noted"; } 2>/dev/null || return 0
+    _text=$(printf '%s\n' "$_rows" | ZAVET_REL=$_rel awk -F '\t' '
+        NR == 1 { print "Recorded decisions guard " ENVIRON["ZAVET_REL"] ". Read them before planning a change here:" }
+        {
+            print "- " $1 ($7 == "" ? "" : " — " $7) " (" $5 ")" ($4 == "-" ? "" : ", read with " $4)
+        }
+    ' | ctx_clamp 2000 "(more: zavet area $_rel)")
+    hook_context PostToolUse "$_text"
+}
+
+# A subagent starts with none of the session's context, so give it the short
+# form. The read-only helpers never change code and pay for every token.
+hook_subagent() { # $1 = json
+    case $(hook_field "$1" '.agent_type') in
+        Explore | Plan | web-fetch | claude-code-guide | statusline-setup) return 0 ;;
+    esac
+    _cwd=$(hook_field "$1" '.cwd') || _cwd="."
+    cd -- "$_cwd" 2>/dev/null || return 0
+    top=$(repo_toplevel) || return 0
+    [ -d "$top/$ZAVET_DIR" ] || return 0
+    _text=$(
+        printf 'This repo records decisions in %s/. An edit to a guarded file is held once so you can read the decision; a commit touching one needs a "Refs: <ID>" line per decision.\n\n' "$ZAVET_DIR"
+        ctx_decisions "$top" "$ZAVET_CTX_SUBAGENT"
+    )
+    hook_context SubagentStart "$_text"
+}
+
+# Compaction drops the records the agent had read, so let the guards show them
+# again. A subagent keeps its own state: its context was not compacted.
+hook_reset() { # $1 = json
+    [ "$(hook_field "$1" '.source')" = compact ] || return 0
+    hook_file_fields "$1" || return 0
+    [ "$_session" != nosession ] || return 0
+    _agent=""
+    rm -f "$(hook_state shown)" "$(hook_state noted)"
+    return 0
+}
+
+hook_context() { # $1 = event, $2 = text
+    printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(json_escape "$2")"
 }
 
 # The guard wall on `git commit`, delegated wholesale to `zavet gate` so the
 # live hook and the commit-msg git hook enforce one rule.
 hook_guard_commit() { # $1 = json, $2 = flavor
+    case "$1" in *commit*) ;; *) return 0 ;; esac
     _cmd=$(hook_field "$1" '.tool_input.command' '.toolInput.command' '.command') || return 0
     # The cheap gate first — the overwhelming majority of shell calls exit here.
     # "commit" must appear as a standalone token in a `git …` segment, which
@@ -5544,7 +6291,7 @@ hooks_via_hk() { # $1 = root, $2 = install|check, $3 = core.hooksPath
 }
 
 cmd_hook() {
-    [ $# -ge 1 ] || die "usage: zavet hook <guard-edit|guard-commit|refresh> [--flavor claude|grok|cursor]"
+    [ $# -ge 1 ] || die "usage: zavet hook <guard-edit|guard-commit|note-read|subagent|reset|refresh> [--flavor claude|grok|cursor]"
     _kind=$1
     shift
     _flavor=""
@@ -5625,6 +6372,9 @@ cmd_hook() {
     case "$_kind" in
         guard-edit) hook_guard_edit "$_json" "$_flavor" ;;
         guard-commit) hook_guard_commit "$_json" "$_flavor" ;;
+        note-read) hook_note_read "$_json" "$_flavor" ;;
+        subagent) hook_subagent "$_json" ;;
+        reset) hook_reset "$_json" ;;
         *) die "unknown hook kind '$_kind'" ;;
     esac
 }
@@ -5708,12 +6458,26 @@ cmd_emit() {
     file=${3:-}
     cwd=$(repo_toplevel || pwd)
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    json=$(printf '{"v":1,"kind":"%s","decision_id":"%s","file_path":"%s","cwd":"%s","ts":"%s"}' \
-        "$(json_escape "$kind")" "$(json_escape "$id")" "$(json_escape "$file")" \
-        "$(json_escape "$cwd")" "$ts")
+    json=$(ZE_K=$kind ZE_I=$id ZE_F=$file ZE_C=$cwd awk -v ts="$ts" "$ZAVET_AWK_JSON"'
+        BEGIN {
+            jinit()
+            print "{\"v\":1,\"kind\":" jstr(ENVIRON["ZE_K"]) ",\"decision_id\":" jstr(ENVIRON["ZE_I"]) \
+                ",\"file_path\":" jstr(ENVIRON["ZE_F"]) ",\"cwd\":" jstr(ENVIRON["ZE_C"]) ",\"ts\":" jstr(ts) "}"
+        }')
     # Fire-and-forget: a missing daemon or an older dira must never slow a hook.
     printf '%s' "$json" | dira zavet emit >/dev/null 2>&1 &
     return 0
+}
+
+# One event per id, without making the caller wait. Building an event costs a
+# handful of processes, and nobody should wait on telemetry to edit or commit.
+emit_all() { # $1 = kind, $2 = path, $3... = ids
+    [ $# -gt 2 ] || return 0
+    command -v dira >/dev/null 2>&1 || return 0
+    _ekind=$1
+    _epath=$2
+    shift 2
+    (for _id; do cmd_emit "$_ekind" "$_id" "$_epath"; done) >/dev/null 2>&1 &
 }
 
 # The version contract `dira zavet install` reads to report plugin version
@@ -5753,6 +6517,10 @@ case "$cmd" in
     checks) cmd_checks ;;
     spec-checks) cmd_spec_checks ;;
     errata) cmd_errata ;;
+    links) cmd_links ;;
+    lineage) cmd_lineage "$@" ;;
+    search) cmd_search "$@" ;;
+    area) cmd_area "$@" ;;
     section) cmd_section "$@" ;;
     verify) cmd_verify "$@" ;;
     check) cmd_check "$@" ;;
@@ -5762,7 +6530,7 @@ case "$cmd" in
     index) cmd_index ;;
     rules) cmd_rules "$@" ;;
     agents-md) cmd_agents_md "$@" ;;
-    context) cmd_context ;;
+    context) cmd_context "$@" ;;
     adapters) cmd_adapters "$@" ;;
     hooks) cmd_hooks "$@" ;;
     hook) cmd_hook "$@" ;;

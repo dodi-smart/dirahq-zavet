@@ -1,13 +1,33 @@
 {
-  "description": "Zavet guard hooks: teach-before-change on guarded paths, trailer enforcement on commits, spec-currency nudge, session context injection.",
+  "description": "Zavet guard hooks: decisions shown when a guarded file is read, held before the first edit, trailer enforcement on commits, spec-currency nudge, context for sessions and subagents.",
   "hooks": {
     "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-reset.sh\"",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-context.sh\"",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-context.sh\" rules",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-context.sh\" decisions",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session-context.sh\" specs",
             "timeout": 10
           }
         ]
@@ -30,6 +50,30 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/guard-commit.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/subagent-context.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/note-read.sh\"",
             "timeout": 10
           }
         ]
