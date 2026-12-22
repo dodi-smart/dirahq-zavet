@@ -1,3 +1,13 @@
+## [1.10.0](https://github.com/dodi-smart/dirahq-zavet/compare/v1.9.2...v1.10.0) (2026-12-22)
+
+### ✨ Features
+
+* **plugin:** deliver decisions reliably, link them, and make guards fast ([67dbd3c](https://github.com/dodi-smart/dirahq-zavet/commit/67dbd3c763272bbe07ce0693e060ef92a6008ff4))
+
+### 🐛 Bug Fixes
+
+* **plugin:** read a lineage list written without brackets ([0d9942c](https://github.com/dodi-smart/dirahq-zavet/commit/0d9942cb285826b6d89965225c0510881a6e85f6))
+
 ## [1.9.2](https://github.com/dodi-smart/dirahq-zavet/compare/v1.9.1...v1.9.2) (2026-11-11)
 
 ### 🐛 Bug Fixes
