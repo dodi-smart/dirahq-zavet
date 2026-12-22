@@ -44,7 +44,7 @@ areas:
 
   - name: ci
     description: "CI workflows, git hooks and lint configuration"
-    paths: [.github/workflows/, .github/jactionlint.yaml, hk.pkl, mise.toml, typos.toml, .gitleaks.toml, renovate.json5, commitlint.config.mjs]
+    paths: [.github/workflows/, .github/arbitre.yaml, hk.pkl, mise.toml, typos.toml, .gitleaks.toml, renovate.json5, commitlint.config.mjs]
 
   - name: docs
     description: "README, contributing and agent guides, security policy"
