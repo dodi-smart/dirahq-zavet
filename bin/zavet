@@ -876,10 +876,10 @@ frontmatter() {
             k = $0; sub(/:.*$/, "", k)
             s = $0; sub(/^[a-z-]+:[ \t]*/, "", s); s = decomment(s); sub(/[ \t]+$/, "", s)
             if (s == "") { inlink = k; next }
-            if (s ~ /^\[.*\]$/) {
-                n = split(substr(s, 2, length(s) - 2), a, ",")
-                for (i = 1; i <= n; i++) addlink(k, a[i])
-            } else addlink(k, s)
+            # An id holds no comma, so a list without brackets is still a list.
+            if (s ~ /^\[.*\]$/) s = substr(s, 2, length(s) - 2)
+            n = split(s, a, ",")
+            for (i = 1; i <= n; i++) addlink(k, a[i])
             next
         }
         /^title:/  { s = $0; sub(/^title:[ \t]*/, "", s); gsub(/^["'\'']|["'\''][ \t]*$/, "", s); title = s; next }
