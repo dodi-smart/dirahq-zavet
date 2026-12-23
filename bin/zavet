@@ -4897,6 +4897,9 @@ replace_block() { # $1 = index file, $2 = start marker, $3 = end marker, $4 = bl
 #
 # The command is opaque: exit 0 is pass, anything else is fail. Nothing here
 # knows a test framework, and no output is parsed.
+#
+# Each distinct command string runs once per call; every later check naming the
+# same string takes that result.
 cmd_verify() {
     root=$(zavet_root)
     want_id=""; want_spec=""; grep_pat=""; paths=""; have_paths=0
@@ -4929,17 +4932,25 @@ cmd_verify() {
         sel_slugs=$(printf '%s' "$paths" | cmd_spec_match)
     fi
 
-    # Materialize the candidate list FIRST, then loop reading from the file:
-    # a `... | while` runs the loop in a subshell, where the tallies could not
-    # escape. "kind<TAB>subject<TAB>label<TAB>command".
+    # Materialize the candidate list FIRST, then loop reading it from a
+    # here-document: a `... | while` runs the loop in a subshell, where the
+    # tallies could not escape. No temp file of our own to name or clean up
+    # (some shells back a here-document with one).
+    # "kind<TAB>subject<TAB>label<TAB>command".
     tab=$(printf '\t')
-    list="${TMPDIR:-/tmp}/zavet-verify-$$"
-    { cmd_checks | sed "s/^/decision$tab/"
-      cmd_spec_checks | sed "s/^/spec$tab/"
-    } >"$list" 2>/dev/null
+    list=$({
+        cmd_checks | sed "s/^/decision$tab/"
+        cmd_spec_checks | sed "s/^/spec$tab/"
+    } 2>/dev/null)
 
     ran=0
     fail=0
+    cmds=0
+    # Commands already run, one per line: a check command is a single
+    # frontmatter line, so it can hold no newline.
+    nl='
+'
+    seen=$nl
     while IFS="$tab" read -r kind subject label command; do
         [ -n "$command" ] || continue
         case "$kind" in
@@ -4962,9 +4973,29 @@ cmd_verify() {
             case "$label" in *"$grep_pat"*) ;; *) continue ;; esac
         fi
         ran=$((ran + 1))
-        # Check output goes to stderr so stdout stays a clean PASS/FAIL table.
-        # Exit 0 is pass; nothing about the output is inspected.
-        if (cd "$root" && sh -c "$command" >&2 2>&1); then
+        # Quoted inside the patterns, so the command matches as literal text.
+        verdict=""
+        case "$seen" in
+            *"${nl}PASS $command$nl"*) verdict=PASS ;;
+            *"${nl}FAIL $command$nl"*) verdict=FAIL ;;
+        esac
+        if [ -n "$verdict" ]; then
+            # A reused row has no output of its own: say where to look.
+            printf 'zavet: %s (%s) reuses an earlier %s: %s\n' \
+                "$subject" "$label" "$verdict" "$command" >&2
+        else
+            cmds=$((cmds + 1))
+            # Check output goes to stderr so stdout stays a clean PASS/FAIL
+            # table. Exit 0 is pass; nothing about the output is inspected.
+            # No stdin: a command that reads it would eat the rest of the list.
+            if (cd "$root" && sh -c "$command" </dev/null >&2 2>&1); then
+                verdict=PASS
+            else
+                verdict=FAIL
+            fi
+            seen="$seen$verdict $command$nl"
+        fi
+        if [ "$verdict" = PASS ]; then
             printf 'PASS\t%s\t%s\n' "$subject" "$label"
             cmd_emit check_passed "$subject" >/dev/null 2>&1 || true
         else
@@ -4972,14 +5003,15 @@ cmd_verify() {
             cmd_emit check_failed "$subject" >/dev/null 2>&1 || true
             fail=$((fail + 1))
         fi
-    done <"$list"
-    rm -f "$list"
+    done <<EOF
+$list
+EOF
 
     if [ "$ran" -eq 0 ]; then
         printf 'zavet: no checks matched\n' >&2
         return 0
     fi
-    printf 'zavet: %s check(s) run, %s failed\n' "$ran" "$fail" >&2
+    printf 'zavet: %s check(s), %s command(s) run, %s check(s) failed\n' "$ran" "$cmds" "$fail" >&2
     [ "$fail" -eq 0 ] || return 1
     return 0
 }

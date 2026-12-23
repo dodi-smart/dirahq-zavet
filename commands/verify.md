@@ -18,6 +18,8 @@ step, or anything that fires on its own.
 
 2. Report the result as it came back. `PASS`/`FAIL` rows are on stdout, the
    commands' own output on stderr, and the exit status is 1 if anything failed.
+   A command several checks name runs once, so a reused row's output is under
+   the first run; stderr says which rows were reused.
    Do not re-run a failing check to "confirm" it, and do not interpret a
    command's output beyond its exit status — exit 0 is the entire contract.
 
