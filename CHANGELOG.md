@@ -1,3 +1,9 @@
+## [1.11.0](https://github.com/dodi-smart/dirahq-zavet/compare/v1.10.0...v1.11.0) (2026-12-26)
+
+### ✨ Features
+
+* **plugin:** run each distinct check command once in zavet verify ([#38](https://github.com/dodi-smart/dirahq-zavet/issues/38)) ([c858718](https://github.com/dodi-smart/dirahq-zavet/commit/c858718eeb7388d9a53af9f65a13ed454c446b4d)), closes [#34](https://github.com/dodi-smart/dirahq-zavet/issues/34)
+
 ## [1.10.0](https://github.com/dodi-smart/dirahq-zavet/compare/v1.9.2...v1.10.0) (2026-12-22)
 
 ### ✨ Features
