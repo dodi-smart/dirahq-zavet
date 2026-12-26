@@ -72,6 +72,18 @@ new_repo() { # $1 dir
     mkdir -p "$1/.zavet/decisions" "$1/.zavet/specs"
 }
 
+# A stand-in `dira` in $1 that appends every event it is sent to $2.
+fake_dira() { # $1 = bin dir, $2 = log
+    mkdir -p "$1"
+    printf '#!/bin/sh\ncat >>"%s"\nprintf "\\n" >>"%s"\n' "$2" "$2" >"$1/dira"
+    chmod 755 "$1/dira"
+    : >"$2"
+}
+
+event_pairs() { # $1 = event log -> "kind id" per event, sorted, comma-joined
+    tr '}' '\n' <"$1" | sed -n 's/.*"kind":"\([a-z_]*\)","decision_id":"\([^"]*\)".*/\1 \2/p' | sort | paste -sd, -
+}
+
 # git in the CURRENT suite repo ($R) — one definition, every suite uses it.
 gc() { git -C "$R" "$@"; }
 
@@ -498,6 +510,128 @@ base=$(gc rev-parse HEAD)
 out=$( (cd "$R" && sh "$Z" check "$base..$base" 2>/dev/null) ); rc=$?
 assert_eq "check fails on a dangling corrected-by" "1" "$rc"
 assert_eq "check names the bad pointer" "violation-errata	D-0003	D-4242" "$(printf '%s\n' "$out" | grep '^violation' | cut -f1,2,3)"
+
+# Records often name one suite: each distinct command string runs once per
+# call, and every check naming it still gets its own row and event.
+R="$TMP/verify-once"
+new_repo "$R"
+cat >"$R/.zavet/decisions/D-0001-first.md" <<'EOF'
+---
+id: D-0001
+title: First
+status: active
+checks:
+  - one suite :: echo x >>pass.log
+  - one broken :: echo y >>fail.log; echo broke >&2; false
+---
+body
+EOF
+cat >"$R/.zavet/decisions/D-0002-second.md" <<'EOF'
+---
+id: D-0002
+title: Second
+status: active
+checks:
+  - two suite :: echo x >>pass.log
+  - two broken :: echo y >>fail.log; echo broke >&2; false
+---
+body
+EOF
+cat >"$R/.zavet/specs/shared.md" <<'EOF'
+---
+title: Shared
+origin: session
+confidence: high
+date: 2026-01-01
+paths: [src/**]
+checks:
+  - spec suite :: echo x >>pass.log
+---
+body
+EOF
+
+fake_dira "$TMP/oncebin" "$TMP/once.log"
+out=$( (cd "$R" && PATH="$TMP/oncebin:$PATH" sh "$Z" verify 2>"$TMP/once.err") ); rc=$?
+sleep 1
+assert_eq "verify: a repeated command still fails the call" "1" "$rc"
+assert_eq "verify: every check keeps its own row" "PASS	D-0001	one suite
+FAIL	D-0001	one broken
+PASS	D-0002	two suite
+FAIL	D-0002	two broken
+PASS	shared	spec suite" "$out"
+assert_eq "verify: a shared passing command runs once" "x" "$(cat "$R/pass.log")"
+assert_eq "verify: a shared failing command runs once" "y" "$(cat "$R/fail.log")"
+assert_eq "verify: its output appears once" "1" "$(grep -cx broke "$TMP/once.err")"
+assert_eq "verify: a reused result is named on stderr" \
+    "zavet: D-0002 (two suite) reuses an earlier PASS: echo x >>pass.log
+zavet: D-0002 (two broken) reuses an earlier FAIL: echo y >>fail.log; echo broke >&2; false
+zavet: shared (spec suite) reuses an earlier PASS: echo x >>pass.log" \
+    "$(grep ' reuses an earlier ' "$TMP/once.err")"
+assert_eq "verify: the summary counts checks and commands apart" \
+    "zavet: 5 check(s), 2 command(s) run, 2 check(s) failed" "$(tail -n 1 "$TMP/once.err")"
+assert_eq "verify: every check keeps its own event" \
+    "check_failed D-0001,check_failed D-0002,check_passed D-0001,check_passed D-0002,check_passed shared" \
+    "$(event_pairs "$TMP/once.log")"
+
+# Nothing carries over between calls, and only selected commands run.
+rm -f "$R/pass.log" "$R/fail.log"
+out=$( (cd "$R" && sh "$Z" verify --id D-0002 2>/dev/null) ); rc=$?
+assert_eq "verify: a selection runs a command an unselected record also names" \
+    "PASS	D-0002	two suite
+FAIL	D-0002	two broken rc=1 x y" "$out rc=$rc $(cat "$R/pass.log") $(cat "$R/fail.log")"
+
+# A command that reads stdin must not swallow the checks after it.
+R="$TMP/verify-stdin"
+new_repo "$R"
+cat >"$R/.zavet/decisions/D-0001-stdin.md" <<'EOF'
+---
+id: D-0001
+title: Reads stdin
+status: active
+checks:
+  - reader :: cat >>stdin.log
+  - after the reader :: false
+---
+body
+EOF
+out=$( (cd "$R" && printf 'from the caller\n' | sh "$Z" verify 2>/dev/null) ); rc=$?
+assert_eq "verify: a stdin reader leaves the later checks" "PASS	D-0001	reader
+FAIL	D-0001	after the reader rc=1" "$out rc=$rc"
+assert_eq "verify: a command's stdin is empty" "" "$(cat "$R/stdin.log")"
+
+# Only the exact string is the same command: spacing, a tab, quoting, a pattern
+# character and a prefix each make another one.
+R="$TMP/verify-exact"
+new_repo "$R"
+cat >"$R/.zavet/decisions/D-0001-exact.md" <<'EOF'
+---
+id: D-0001
+title: Near twins
+status: active
+checks:
+  - plain :: echo a >>n.log
+  - two spaces :: echo a  >>n.log
+  - a tab :: echo a	>>n.log
+  - quoted word :: echo "a" >>n.log
+  - literal text :: echo 'aXb' >>n.log
+  - pattern over it :: echo 'a*b' >>n.log
+  - longer :: echo p >>n.log; true
+  - its prefix :: echo p >>n.log
+  - a tab again :: echo a	>>n.log
+---
+body
+EOF
+(cd "$R" && sh "$Z" verify >/dev/null 2>"$TMP/exact.err")
+assert_eq "verify: near-identical commands each run" "a
+a
+a
+a
+aXb
+a*b
+p
+p" "$(cat "$R/n.log")"
+assert_eq "verify: a command with a tab is reused whole" \
+    "zavet: 9 check(s), 8 command(s) run, 0 check(s) failed" "$(tail -n 1 "$TMP/exact.err")"
 
 # -------------------------------------------------------------------- ids --
 printf -- '-- ids\n'
@@ -3039,10 +3173,7 @@ gl commit -qm 'feat: spec moves with its code
 Refs: D-0007'
 assert_eq "check: a commit that edits the spec is exempt from a subdirectory too" "" \
     "$(cd "$R/web" && sh "$Z" check HEAD~1..HEAD 2>/dev/null)"
-mkdir -p "$TMP/linkbin"
-printf '#!/bin/sh\ncat >>"%s"\nprintf "\\n" >>"%s"\n' "$TMP/link.log" "$TMP/link.log" >"$TMP/linkbin/dira"
-chmod 755 "$TMP/linkbin/dira"
-: >"$TMP/link.log"
+fake_dira "$TMP/linkbin" "$TMP/link.log"
 printf 'c\n' >>"$R/src/api/a"
 printf 'c\n' >>"$R/web/b"
 gl add -A
@@ -3051,7 +3182,7 @@ gl add -A
 Refs: D-0003') >/dev/null 2>&1
 sleep 1
 assert_eq "gate: only the named decision counts as complied" "guard_complied D-0003,guard_uncited D-0007" \
-    "$(tr '}' '\n' <"$TMP/link.log" | sed -n 's/.*"kind":"\([a-z_]*\)","decision_id":"\([^"]*\)".*/\1 \2/p' | sort | paste -sd, -)"
+    "$(event_pairs "$TMP/link.log")"
 gl reset -q --hard
 
 # --- the awk matcher against `case`, its reference.

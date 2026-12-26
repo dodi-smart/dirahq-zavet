@@ -601,6 +601,11 @@ zavet verify --spec mobile-shell
 zavet verify --paths src/a.ts   # whatever guards/specs cover these paths
 ```
 
+Many records can name one suite. Each distinct command runs once per call, and
+every check naming it gets its own `PASS` or `FAIL` row from that one result.
+Commands must match exactly, spacing and quoting included. A command gets no
+stdin.
+
 Recording an invariant with no check is fine — many genuinely cannot be
 checked. Recording one and saying nothing about verification is not, because
 silence reads as coverage; `zavet audit` reports those as
