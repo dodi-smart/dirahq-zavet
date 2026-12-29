@@ -49,7 +49,6 @@ jobs:
       contents: read
       pull-requests: write
       actions: write
-      id-token: write
     with:
       # bun.lock holds only the release and commit-lint tooling; the plugin
       # itself has no dependencies. So a dependency PR is verified by
