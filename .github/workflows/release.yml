@@ -12,7 +12,9 @@ concurrency:
 jobs:
   release:
     uses: dodi-smart/.github/.github/workflows/release.yml@v1
-    secrets: inherit
+    secrets:
+      GH_APP_CLIENT_ID: ${{ secrets.GH_APP_CLIENT_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
     # The union of what the called workflow requests. A caller has to grant it or
     # the run fails at startup; add to this block when the shared workflow adds a
     # permission.
@@ -128,7 +130,7 @@ jobs:
   #   with:
   #     tag: ${{ needs.release.outputs.tag }}
   #     op-keystore: op://<vault>/<item>/keystore.jks
-  #     op-store-password: op://<vault>/<item>/store-password
+  #     op-store-password: op://<vault>/<item>/keystore-password
   #     op-key-alias: op://<vault>/<item>/key-alias
   #     op-key-password: op://<vault>/<item>/key-password
   #     op-firebase-credentials: op://<vault>/<item>/firebase-service-account.json
