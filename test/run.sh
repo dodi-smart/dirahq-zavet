@@ -653,6 +653,20 @@ for _sh in sh dash bash; do
 done
 assert_eq "verify: a usage error runs no check" "absent" "$([ -e "$R/ran-marker" ] && echo ran || echo absent)"
 
+R="$TMP/verify-slug"
+new_repo "$R"
+mk_check_spec() { # $1 = slug, $2 = glob, $3 = command
+    printf -- '---\ntitle: T\norigin: session\npaths: [%s]\nchecks:\n  - chk :: %s\n---\nb\n' "$2" "$3" \
+        >"$R/.zavet/specs/$1.md"
+}
+mk_check_spec a.b 'src/a.b/**' false
+mk_check_spec axb 'src/axb/**' true
+mk_check_spec 'p[q' 'src/pq/**' false
+out=$( (cd "$R" && sh "$Z" verify --paths src/axb/f.ts 2>/dev/null) ); rc=$?
+assert_eq "verify --paths compares a slug as plain text" "PASS	axb	chk rc=0" "$out rc=$rc"
+out=$( (cd "$R" && sh "$Z" verify --paths src/pq/f.ts 2>/dev/null) ); rc=$?
+assert_eq "verify --paths finds a slug that holds a bracket" "FAIL	p[q	chk rc=1" "$out rc=$rc"
+
 # -------------------------------------------------------------------- ids --
 printf -- '-- ids\n'
 R="$TMP/ids"
