@@ -105,9 +105,10 @@ Usage:
                               calls this, so they cannot drift apart.
                               --emit=git reports the guard_*_git kinds, so a
                               repo running both surfaces never double-counts.
-  zavet audit                 Report stale specs, stale decisions, guard
-                              pressure and, for source-backed specs, advisory
-                              drift facts as TAB-separated rows (report-only)
+  zavet audit                 Report stale specs, specs whose code is gone,
+                              stale decisions, guard pressure and, for
+                              source-backed specs, advisory drift facts as
+                              TAB-separated rows (report-only)
   zavet index                 Regenerate .zavet/INDEX.md, plus the generated
                               agent-context files (see rules / agents-md)
   zavet rules [--check]       Write .grok/rules/zavet.md — the standing rules
@@ -4286,7 +4287,18 @@ check_tree() { # $1 = root
     check_links || _ct=1
     check_generated_context "$1"
     check_context_size "$1"
+    check_records "$1"
     return "$_ct"
+}
+
+# Warnings, never a failure: a pull request must not fail for a spec it never
+# touched.
+check_records() { # $1 = root
+    _cr_rows=$(record_rows "$1")
+    [ -n "$_cr_rows" ] || return 0
+    printf '%s\n' "$_cr_rows" | sed 's/^/warn-/'
+    printf 'zavet check: %s spec(s) cover no tracked file or cannot be read (warning only).\n' \
+        "$(($(printf '%s\n' "$_cr_rows" | wc -l)))" >&2
 }
 
 # The names git lists, as they are on disk. Git prints a name in quotes, with
@@ -4768,12 +4780,110 @@ cmd_decision_path() {
     printf '%s\n' "${found#"$root"/}"
 }
 
+# Specs that describe nothing any more, and spec files zavet reads nothing from.
+#
+#   dead-spec<TAB>slug<TAB>sha7
+#   unmatched-paths<TAB>file<TAB>globs
+#   skipped-record<TAB>file<TAB>no-frontmatter|unclosed-frontmatter|unreadable
+#
+# Only the specs in .zavet/specs/: a linked framework's finished work often
+# describes code that was removed later, and its files are not ours to edit.
+# The history is read only when a spec matches no tracked file. A shallow clone
+# does not hold all of it, so no commit found there proves nothing.
+record_rows() { # $1 = root
+    _rr_specs=$(native_specs "$1" meta)
+    # A spec travels as a number, so its name may hold anything.
+    _rr_gone=$({
+        native_specs "$1" paths
+        printf '\001\n'
+        git -C "$1" -c core.quotepath=false ls-files | unquote_paths
+    } | awk "$ZAVET_AWK_GLOB"'
+        !body && $0 == "\001" { body = 1; next }
+        # A glob can only match below the directory its literal start names, so
+        # a file is compared with the globs of its own directories. Testing every
+        # glob on every file took seconds in a repository of 100,000 files.
+        !body {
+            if (!globrow($0)) next
+            d = globhead(glob[n]); sub(/[^\/]*$/, "", d)
+            group[d] = group[d] " " n
+            if (!(key[n] in want)) { want[key[n]] = 1; left++ }
+            next
+        }
+        left {
+            d = $0; sub(/[^\/]*$/, "", d)
+            # Listed by directory, so most files reuse the list of the last one.
+            if (d != dir || !listed) {
+                dir = d; listed = 1; list = group[""]; up = ""
+                parts = split(d, part, "/")
+                for (i = 1; i < parts; i++) {
+                    up = up part[i] "/"
+                    if (up in group) list = list group[up]
+                }
+                m = split(list, near, " ")
+            }
+            for (i = 1; i <= m; i++) {
+                g = near[i]
+                if (!(key[g] in hit) && covered($0, glob[g])) { hit[key[g]] = 1; left-- }
+            }
+        }
+        END {
+            for (i = 1; i <= n; i++) if (!(key[i] in hit)) {
+                if (!(key[i] in num)) num[key[i]] = ++specs
+                print num[key[i]] "\t" glob[i] "\t" key[i]
+            }
+        }
+    ')
+    if [ -n "$_rr_gone" ]; then
+        _rr_walk=$(git -C "$1" log --format='%H %h' HEAD -- 2>/dev/null)
+        _rr_rows=$({
+            printf '%s\n\001\n%s\n\001\n%s\n\001\n' "$_rr_specs" "$_rr_gone" "$_rr_walk"
+            printf '%s\n' "$_rr_walk" | cut -d ' ' -f 1 |
+                commit_matches "$(printf '%s\n' "$_rr_gone" | cut -f 1,2)" "" --root
+        } | awk -F '\t' -v dir="$ZAVET_DIR/specs/" '
+            $0 == "\001" { part++; next }
+            !part { origin[$1] = $2; next }
+            part == 1 { slug[$1] = $3; globs[$1] = (globs[$1] == "" ? "" : globs[$1] " ") $2; last = $1; next }
+            part == 2 { split($0, w, " "); short[w[1]] = w[2]; next }
+            # Newest commit first, so the first one to name a spec is the last
+            # that touched its code.
+            { m = split($2, r, " "); for (i = 1; i <= m; i++) if (!(r[i] in sha)) sha[r[i]] = short[$1] }
+            END {
+                for (i = 1; i <= last; i++) {
+                    if (i in sha) print "dead-spec\t" slug[i] "\t" sha[i]
+                    else if (origin[slug[i]] != "designed") print "unmatched-paths\t" dir slug[i] ".md\t" globs[i]
+                }
+            }
+        ')
+        [ -z "$_rr_rows" ] || printf '%s\n' "$_rr_rows"
+        if printf '%s\n' "$_rr_rows" | grep -q '^unmatched-paths' &&
+            [ "$(git -C "$1" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+            printf 'zavet: shallow clone: an unmatched-paths row may be code that is gone. Fetch the full history to tell.\n' >&2
+        fi
+    fi
+
+    unreadable_records "$1" | awk -v dir="$ZAVET_DIR/specs/" 'index($0, dir) == 1 { print "skipped-record\t" $0 "\tunreadable" }'
+    {
+        printf '%s\n\001\n' "$_rr_specs"
+        each_spec "$1" readable
+    } | awk -v dir="$ZAVET_DIR/specs/" '
+        !body && $0 == "\001" { body = 1; next }
+        !body { sub(/\t.*/, ""); known[$0] = 1; next }
+        {
+            file = slug = $0; sub(/^.*\//, "", slug); base = slug; sub(/\.md$/, "", slug)
+            if (slug in known) next
+            first = ""; getline first < file; close(file)
+            print "skipped-record\t" dir base "\t" (first == "---" ? "unclosed" : "no") "-frontmatter"
+        }
+    '
+}
+
 # Report-only knowledge health sweep — deterministic facts as type-tagged
 # TSV; /zavet:audit interprets them, this prints and judges nothing.
 #
 #   stale-spec<TAB>slug<TAB>n-commits<TAB>since-sha7<TAB>latest-sha7s
 #   stale-decision<TAB>id<TAB>n-commits<TAB>since-sha7<TAB>latest-sha7s
 #   guard-pressure<TAB>id<TAB>glob<TAB>files-matched<TAB>total-tracked
+#   dead-spec, unmatched-paths, skipped-record: see record_rows
 #
 # Staleness anchors on the record FILE's last commit — the same last_commit
 # semantics the dira daemon uses for wiki badges — never on the
@@ -4837,6 +4947,8 @@ cmd_audit() {
         }
         END { flush(); printf "%s%s%s", unc, long, style }
     ' - "$@"
+
+    record_rows "$root"
 
     # The last commit of every record, full and short, from one walk of the history.
     last_table=$(git -C "$root" -c core.quotepath=false log --format='%x02%H%x09%h' --name-only -- "$ZAVET_DIR/decisions" "$ZAVET_DIR/specs" |

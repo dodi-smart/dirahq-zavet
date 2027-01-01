@@ -350,6 +350,85 @@ assert_eq "long-record names the full id and the line count" \
     "long-record	CLOUD-0004	70" \
     "$(printf '%s\n' "$out" | grep '^long-record')"
 
+R="$TMP/audit-gone"
+new_repo "$R"
+mk_spec() { # $1 = slug, $2 = origin, $3 = paths value
+    printf -- '---\ntitle: T\norigin: %s\npaths: %s\n---\nb\n' "$2" "$3" >"$R/.zavet/specs/$1.md"
+}
+record_rows_of() { # the rows about records, from audit
+    (cd "$R" && sh "$Z" audit 2>"$TMP/rows.err") | grep -E '^(dead-spec|unmatched-paths|skipped-record)'
+}
+mkdir -p "$R/old" "$R/was" "$R/app/[id]"
+echo 1 >"$R/old/a.ts"; echo 1 >"$R/was/b.ts"; echo 1 >"$R/app/[id]/p.tsx"; echo 1 >"$R/it's \"q\".ts"
+gc add -A && gc commit -qm "feat: code"
+gc rm -q old/a.ts && gc commit -qm "feat: remove old"
+gone=$(gc rev-parse --short HEAD)
+mkdir -p "$R/now" && gc mv was/b.ts now/b.ts && gc commit -qm "refactor: move"
+moved=$(gc rev-parse --short HEAD)
+mk_spec live session '["app/[id]/**"]'
+mk_spec quoted session '[it*.ts]'
+mk_spec partly session '[old/**, now/]'
+mk_spec no-paths session '[]'
+mk_spec planned designed '[later/**]'
+assert_eq "audit: a spec with code, without paths or still planned gets no row" "" "$(record_rows_of)"
+mk_spec dead session '[old/**]'
+mk_spec 'two words' session '[old/**]'
+mk_spec dead-plan designed '[old/**]'
+mk_spec renamed session '[was/**]'
+mk_spec typo session '[srk/**, lib/x.ts]'
+mk_spec no-slash session '[app]'
+printf 'no frontmatter\n' >"$R/.zavet/specs/plain.md"
+printf -- '---\ntitle: T\npaths: [app/]\n' >"$R/.zavet/specs/open.md"
+: >"$R/.zavet/specs/empty.md"
+printf -- '---\r\ntitle: T\r\npaths: [app/]\r\n---\r\n' >"$R/.zavet/specs/crlf.md"
+ln -s /nonexistent "$R/.zavet/specs/dangling.md"
+rows="dead-spec	dead	$gone
+dead-spec	dead-plan	$gone
+dead-spec	renamed	$moved
+dead-spec	two words	$gone
+skipped-record	.zavet/specs/crlf.md	no-frontmatter
+skipped-record	.zavet/specs/dangling.md	unreadable
+skipped-record	.zavet/specs/empty.md	no-frontmatter
+skipped-record	.zavet/specs/open.md	unclosed-frontmatter
+skipped-record	.zavet/specs/plain.md	no-frontmatter
+unmatched-paths	.zavet/specs/no-slash.md	app
+unmatched-paths	.zavet/specs/typo.md	srk/** lib/x.ts"
+assert_eq "audit: names specs whose code is gone, never was, or that it skips" "$rows" "$(record_rows_of | LC_ALL=C sort)"
+mkdir -p "$R/srk" && echo 1 >"$R/srk/new.ts" && gc add srk
+assert_eq "audit: a staged file counts as code" "" "$(record_rows_of | grep typo)"
+gc rm -qf srk/new.ts
+
+gc add -A && gc commit -qm "docs: records"
+out=$( (cd "$R" && sh "$Z" check HEAD..HEAD 2>"$TMP/rows.err") ); rc=$?
+assert_eq "check: prints the same rows as warnings and passes" "$(printf '%s\n' "$rows" | sed 's/^/warn-/') rc=0" \
+    "$(printf '%s\n' "$out" | grep -E '^warn-(dead|unm|skip)' | LC_ALL=C sort) rc=$rc"
+assert_eq "check: says how many" "zavet check: 11 spec(s) cover no tracked file or cannot be read (warning only)." "$(cat "$TMP/rows.err")"
+git clone -q --depth 1 "file://$R" "$TMP/audit-shallow"
+R="$TMP/audit-shallow"
+assert_eq "audit: a shallow clone cannot call a spec dead" "unmatched-paths	.zavet/specs/dead.md	old/**" "$(record_rows_of | grep '/dead\.md')"
+assert_eq "audit: and says why" "zavet: shallow clone: an unmatched-paths row may be code that is gone. Fetch the full history to tell." "$(cat "$TMP/rows.err")"
+
+# Each file is compared only with the globs that can start in one of its
+# directories. Every way a glob can start has to survive that.
+R="$TMP/audit-glob-starts"
+new_repo "$R"
+mkdir -p "$R/src/app/deep" "$R/a*b"
+echo 1 >"$R/root.md"; echo 1 >"$R/src/app/deep/x.ts"; echo 1 >"$R/src/app/y.ts"; echo 1 >"$R/a*b/z.ts"
+gc add -A && gc commit -qm "feat: code"
+mk_spec any-directory session '["**/x.ts"]'
+mk_spec part-of-a-name session '[src/ap*]'
+mk_spec one-file session '[src/app/y.ts]'
+mk_spec root-file session '[root.md]'
+mk_spec directory session '[src/app/]'
+mk_spec everything session '["*"]'
+mk_spec escaped session '[a\*b/z.ts]'
+mk_spec last-of-three session '[no/**, gone/x.ts, src/app/deep/?.ts]'
+assert_eq "audit: finds the code of a glob however it starts" "" "$(record_rows_of)"
+mk_spec similar-name session '[src/app/dee/**]'
+mk_spec deeper session '[src/app/y.ts/**]'
+assert_eq "audit: and does not take a similar name for it" "unmatched-paths	.zavet/specs/deeper.md	src/app/y.ts/**
+unmatched-paths	.zavet/specs/similar-name.md	src/app/dee/**" "$(record_rows_of | LC_ALL=C sort)"
+
 # -------------------------------------------------------------- version --
 # `zavet version` needs no .zavet/ and no git repo — it only depends on
 # script_dir() finding ../.claude-plugin/plugin.json relative to $0. That
