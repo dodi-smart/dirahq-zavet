@@ -20,6 +20,9 @@ step, or anything that fires on its own.
    commands' own output on stderr, and the exit status is 1 if anything failed.
    A command several checks name runs once, so a reused row's output is under
    the first run; stderr says which rows were reused.
+   A record that cannot be read, such as a link to nothing, is named on stderr
+   and makes the call exit 1, whatever was selected. The other records are
+   still checked.
    Do not re-run a failing check to "confirm" it, and do not interpret a
    command's output beyond its exit status — exit 0 is the entire contract.
 
