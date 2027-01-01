@@ -408,6 +408,21 @@ R="$TMP/audit-shallow"
 assert_eq "audit: a shallow clone cannot call a spec dead" "unmatched-paths	.zavet/specs/dead.md	old/**" "$(record_rows_of | grep '/dead\.md')"
 assert_eq "audit: and says why" "zavet: shallow clone: an unmatched-paths row may be code that is gone. Fetch the full history to tell." "$(cat "$TMP/rows.err")"
 
+R="$TMP/seen"
+new_repo "$R"
+mk_seen() { # $1 = frontmatter lines for seen:
+    printf -- '---\nid: D-0001\ntitle: T\nstatus: active\nguards:\n  - src/**\n%schecks:\n  - ok :: true\namends: D-0002\n---\nb\n' "$1" \
+        >"$R/.zavet/decisions/D-0001-a.md"
+    (cd "$R" && for c in list guards checks links errata lineage; do sh "$Z" "$c"; done) 2>&1
+}
+plain=$(mk_seen '')
+assert_eq "seen: an inline list changes no output" "$plain" "$(mk_seen 'seen: [4f1c2ab, "#212"]
+')"
+assert_eq "seen: nor does a block list" "$plain" "$(mk_seen 'seen:
+  - 4f1c2ab
+  - "#212"
+')"
+
 # Each file is compared only with the globs that can start in one of its
 # directories. Every way a glob can start has to survive that.
 R="$TMP/audit-glob-starts"

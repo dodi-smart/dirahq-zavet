@@ -182,8 +182,8 @@ unmarked, and the next reader hits it first.
 
 - Decision records are **append-only for meaning**. The only permitted
   frontmatter mutations are `status: active → superseded` +
-  `superseded-by: <NEW-ID>`, and adding `corrected-by: <NEW-ID>`. A body may get
-  a prose-only pass that changes no claim: a title, a typo, a broken link, or
+  `superseded-by: <NEW-ID>`, adding `corrected-by: <NEW-ID>`, and adding an entry
+  to `seen:`. A body may get a prose-only pass that changes no claim: a title, a typo, a broken link, or
   wording that breaks the writing-style rule above. Say "reword only, no meaning
   change" in the commit so the diff is trusted without a re-read. Never use that
   path to soften, hedge, or add a claim. That is a correction (`corrected-by:`)

@@ -23,6 +23,9 @@ checks:
 # amends: PREFIX-0000
 # Set by a LATER record that corrects one claim here; leave it off until then.
 # corrected-by: PREFIX-0000
+# Only when this decision records a mistake that must not come back: the commits
+# or pull requests where it happened. Add an entry when it happens again.
+# seen: [4f1c2ab, "#212"]
 origin: recorded
 verified: true
 ---
