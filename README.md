@@ -578,11 +578,16 @@ verified: true
 Status transitions are append-only: the only permitted mutations are
 `status: superseded` + `superseded-by: <NEW-ID>` (the record is REPLACED), and
 `corrected-by: <NEW-ID>` (one claim inside it is wrong; the record stays
-`active` and its body is untouched). Both are frontmatter-only.
+`active` and its body is untouched), and adding an entry to `seen:`. All are
+frontmatter-only.
+
+`seen:` is for a decision that records a mistake that must not come back. It
+lists the commits or pull requests where it happened: `seen: [4f1c2ab, "#212"]`.
+No command reads it yet.
 
 A new record says how it relates to older ones: `supersedes: <OLD-ID>` replaces
 the old record, `amends: <OLD-ID>` changes part of it while the rest stands and
-the old file stays untouched. All four keys take one id, an inline list, a block
+the old file stays untouched. These four keys take one id, an inline list, a block
 list, or the key repeated.
 
 ### Path patterns

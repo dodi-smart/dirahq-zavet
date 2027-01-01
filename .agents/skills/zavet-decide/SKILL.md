@@ -47,6 +47,10 @@ Record a decision: $ARGUMENTS
      are), optional `supersedes: <ID>` or `amends: <ID>` (one id or
      a list), optional `checks`,
      `origin: recorded`, `verified: true`.
+   - Optional `seen`, only when the decision records a mistake that must not come
+     back: the commits or pull requests where it happened. When it happens again,
+     add an entry to the same record. That is not a correction: `corrected-by:`
+     means that a later record fixes a wrong claim.
    - Look first: `sh ".zavet/bin/zavet" area <path>` and
      `... search <words>` show what already covers this. If a record does, this
      one relates to it (step 4). Say how under `## What changed`.
