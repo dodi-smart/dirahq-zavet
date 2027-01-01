@@ -418,8 +418,13 @@ are listed rather than failed. `warn-link` marks two records that disagree, such
 as `supersedes: X` while X is still active, or a superseded record nothing
 replaced.
 
+`warn-dead-spec`, `warn-unmatched-paths` and `warn-skipped-record` are the
+`zavet audit` rows of the same names. They concern the whole tree, so they never
+fail a pull request.
+
 Output is TSV (`violation` / `skip-release` / `warn-spec` / `warn-refs` / `warn-link` /
-`warn-context` / `violation-duplicate-id` / `violation-errata` / `violation-link` rows) with a human summary on stderr.
+`warn-context` / `warn-dead-spec` / `warn-unmatched-paths` / `warn-skipped-record` /
+`violation-duplicate-id` / `violation-errata` / `violation-link` rows) with a human summary on stderr.
 
 `fetch-depth: 0` matters for a second reason: `zavet next-id` takes the next
 free id from the working tree **and every decision filename that has ever
@@ -638,6 +643,14 @@ Recording an invariant with no check is fine — many genuinely cannot be
 checked. Recording one and saying nothing about verification is not, because
 silence reads as coverage; `zavet audit` reports those as
 `uncovered-invariant`.
+
+`zavet audit` names specs that no longer describe anything:
+
+| Row | Means |
+|---|---|
+| `dead-spec` | None of its `paths` matches a tracked file, and git shows they once did. The sha is the last commit that touched them, usually the one that removed or moved the code. Delete the spec or correct its `paths`. |
+| `unmatched-paths` | None of its `paths` ever matched. Often a typo, or a directory written without its trailing `/`. Not reported for `origin: designed`, where the code may not exist yet. In a shallow clone it may also be code that is gone: git cannot see it there, and stderr says so. |
+| `skipped-record` | zavet reads nothing from this file: it has no frontmatter, its frontmatter is never closed, or it cannot be opened. Windows line endings count as no frontmatter. |
 
 `zavet audit` also reports the cross-harness layer, because every way it breaks
 is silent:

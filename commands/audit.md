@@ -16,7 +16,9 @@ flips, no verification. It surfaces what a human should look at.
    `stale-spec slug n since-sha latest-shas`,
    `stale-decision id n since-sha latest-shas`,
    `guard-pressure id glob matched total`, `uncovered-invariant id file`,
-   `long-record id lines`, `style-flag id-or-slug metric count`, and, for repos
+   `long-record id lines`, `style-flag id-or-slug metric count`,
+   `dead-spec slug sha`, `unmatched-paths file globs`,
+   `skipped-record file reason`, and, for repos
    with spec sources, the drift rows described in step 9 and the rule-source
    rows described in step 10.
 3. **Conflicts** (unless focused elsewhere): for each `stale-decision`,
@@ -33,6 +35,11 @@ flips, no verification. It surfaces what a human should look at.
 4. **Stale specs**: list slug, commit count, and the subjects of a couple of
    commits from `latest-shas`. Suggested action is `/zavet:spec` to bring the
    living document current — never edit the spec inside the audit.
+   For a `dead-spec`, look at the commit with `git show --stat <sha>` and say
+   whether the code was removed or moved. Suggest deleting the spec or
+   correcting its `paths`. For `unmatched-paths` and `skipped-record`, name the
+   file and the likely cause. If stderr says the clone is shallow, do not call
+   an `unmatched-paths` row a typo: fetch the full history first.
 5. **Guard pressure**: flag guards whose matched-file count is large in
    absolute terms or relative to the repo. Rationale from /zavet:decide:
    guards should be *as narrow as possible — over-broad guards cause alert
