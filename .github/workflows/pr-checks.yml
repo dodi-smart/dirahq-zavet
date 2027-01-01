@@ -65,7 +65,9 @@ jobs:
       # against dirahq-cli's develop copy over raw.githubusercontent.com: no API
       # quota, no token), then the plugin manifests: both parse, and plugin.json's
       # version is the latest v* tag reachable from HEAD. The lane checkout is
-      # shallow, so the tag check first fetches commits and tags, no trees or blobs.
+      # shallow, so the tag check first fetches the whole history and its tags. Do
+      # not add --filter: git 2.56 can crash completing a shallow clone with one
+      # ("should_include_obj should only be called on existing objects").
       test: >-
         sh test/run.sh
         && sh scripts/gen-adapters.sh --check
@@ -73,7 +75,7 @@ jobs:
         && curl -fsSL --max-time 30 --retry 2 https://raw.githubusercontent.com/dodi-smart/dirahq-cli/develop/cli/core/testdata/zavet-dialect/MANIFEST -o "$RUNNER_TEMP/canonical-manifest"
         && diff -u "$RUNNER_TEMP/canonical-manifest" test/fixtures/dialect/MANIFEST
         && jq empty .claude-plugin/plugin.json .claude-plugin/marketplace.json
-        && { [ ! -f "$(git rev-parse --git-dir)/shallow" ] || git fetch -q --filter=tree:0 --unshallow --tags origin; }
+        && { [ ! -f "$(git rev-parse --git-dir)/shallow" ] || git fetch -q --unshallow --tags origin; }
         && tag=$(git tag --list 'v*' --merged HEAD | sort -V | tail -n 1)
         && version=$(jq -r .version .claude-plugin/plugin.json)
         && { [ -z "$tag" ] || [ "${tag#v}" = "$version" ] || { echo "::error::plugin.json version $version does not match the latest tag $tag"; false; }; }
