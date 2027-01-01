@@ -4989,14 +4989,14 @@ cmd_verify() {
                 [ -z "$want_spec" ] || continue
                 [ -z "$want_id" ] || [ "$want_id" = "$subject" ] || continue
                 if [ "$have_paths" -eq 1 ]; then
-                    printf '%s\n' "$sel_ids" | grep -qx -- "$subject" || continue
+                    printf '%s\n' "$sel_ids" | grep -qxF -- "$subject" || continue
                 fi
                 ;;
             spec)
                 [ -z "$want_id" ] || continue
                 [ -z "$want_spec" ] || [ "$want_spec" = "$subject" ] || continue
                 if [ "$have_paths" -eq 1 ]; then
-                    printf '%s\n' "$sel_slugs" | grep -qx -- "$subject" || continue
+                    printf '%s\n' "$sel_slugs" | grep -qxF -- "$subject" || continue
                 fi
                 ;;
         esac
