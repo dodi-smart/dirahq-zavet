@@ -3459,6 +3459,23 @@ assert_lacks "stale: an id two records claim is not counted for either" "$(stale
 gc checkout -q --orphan imported && gc rm -rqf . && touch_commit 'flat/imported.rs' -m "feat: the first commit of an import"
 gc checkout -q left && gc merge -q --allow-unrelated-histories -m "chore: merge the import" imported
 assert_eq "stale: the first commit of a merged-in history counts" "stale-spec	s3	3" "$(stale | grep 'stale-spec	s3')"
+# Git prints these names in quotes, with escapes.
+odd='flat/a"b\c.rs'
+touch_commit "$odd" -m "feat: a name git quotes"
+assert_eq "stale: a name git quotes still counts" "stale-spec	s3	4" "$(stale | grep 'stale-spec	s3')"
+assert_eq "check: a name git quotes is still guarded" "D-0003" \
+    "$( (cd "$R" && sh "$Z" check HEAD~1..HEAD 2>/dev/null) | awk -F '\t' '$1 == "violation" && $4 != "" { print $3 }')"
+assert_eq "audit: guard pressure sees a name git quotes" "$(gc ls-files flat | grep -c .)" \
+    "$( (cd "$R" && sh "$Z" audit) | awk -F '\t' '$1 == "guard-pressure" && $2 == "D-0003" { print $4 }')"
+echo more >>"$R/$odd" && gc add -A
+out=$(cd "$R" && sh "$Z" gate --staged --guards-only --message "feat: no trailer")
+assert_eq "gate: a staged name git quotes is still guarded" "1" "$?"
+assert_has "gate: and the reason names its record" "$out" "D-0003"
+(cd "$R" && sh "$Z" gate --staged --guards-only --message "feat: x
+
+Refs: D-0003") >/dev/null 2>&1
+assert_eq "gate: a trailer lets it through" "0" "$?"
+gc reset -q --hard
 R="$TMP/links"
 assert_eq "matcher: works where no temp file can be written" "D-0003" \
     "$(cd "$R" && TMPDIR=/nonexistent/zavet sh "$Z" match src/api/a)"
