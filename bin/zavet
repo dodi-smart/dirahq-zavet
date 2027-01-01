@@ -4907,6 +4907,14 @@ replace_block() { # $1 = index file, $2 = start marker, $3 = end marker, $4 = bl
     ' "$1" >"$tmp" && mv "$tmp" "$1"
 }
 
+ZAVET_VERIFY_USAGE="usage: zavet verify [--id D-NNNN] [--spec <slug>] [--paths f...] [--grep <substr>]"
+
+# A flag without its value is an unset variable in the caller's script. Read as
+# "no filter" it would run every command in the repo.
+verify_value() { # $1 = the value that follows a flag
+    case "$1" in '' | --*) die "$ZAVET_VERIFY_USAGE" ;; esac
+}
+
 # Run the checks bound to matching records and report PASS/FAIL.
 #
 # THE ONLY SUBCOMMAND THAT EXECUTES REPO CONTENT. It is never wired into a
@@ -4928,9 +4936,9 @@ cmd_verify() {
     want_id=""; want_spec=""; grep_pat=""; paths=""; have_paths=0
     while [ $# -gt 0 ]; do
         case "$1" in
-            --id) shift; want_id=${1:-} ;;
-            --spec) shift; want_spec=${1:-} ;;
-            --grep) shift; grep_pat=${1:-} ;;
+            --id) verify_value "${2-}"; shift; want_id=$1 ;;
+            --spec) verify_value "${2-}"; shift; want_spec=$1 ;;
+            --grep) verify_value "${2-}"; shift; grep_pat=$1 ;;
             --paths)
                 shift
                 have_paths=1
@@ -4942,7 +4950,7 @@ cmd_verify() {
                 done
                 continue
                 ;;
-            *) die "usage: zavet verify [--id D-NNNN] [--spec <slug>] [--paths f...] [--grep <substr>]" ;;
+            *) die "$ZAVET_VERIFY_USAGE" ;;
         esac
         shift
     done

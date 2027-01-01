@@ -633,6 +633,26 @@ p" "$(cat "$R/n.log")"
 assert_eq "verify: a command with a tab is reused whole" \
     "zavet: 9 check(s), 8 command(s) run, 0 check(s) failed" "$(tail -n 1 "$TMP/exact.err")"
 
+# An empty or missing value is an unset variable in the caller's script. It asked
+# for one record, so it must not run every command in the repo.
+R="$TMP/verify-value"
+new_repo "$R"
+printf -- '---\nid: D-0001\ntitle: Marker\nstatus: active\nchecks:\n  - marker :: touch ran-marker\n---\nb\n' \
+    >"$R/.zavet/decisions/D-0001-marker.md"
+usage="zavet: usage: zavet verify [--id D-NNNN] [--spec <slug>] [--paths f...] [--grep <substr>]"
+for _sh in sh dash bash; do
+    command -v "$_sh" >/dev/null 2>&1 || continue
+    for _flag in --id --spec --grep; do
+        err=$( (cd "$R" && "$_sh" "$Z" verify "$_flag" "" 2>&1 >/dev/null) ); rc=$?
+        assert_eq "verify ($_sh): an empty $_flag is a usage error" "$usage rc=1" "$err rc=$rc"
+        err=$( (cd "$R" && "$_sh" "$Z" verify "$_flag" 2>&1 >/dev/null) ); rc=$?
+        assert_eq "verify ($_sh): a bare $_flag is a usage error" "$usage rc=1" "$err rc=$rc"
+        err=$( (cd "$R" && "$_sh" "$Z" verify "$_flag" --paths 2>&1 >/dev/null) ); rc=$?
+        assert_eq "verify ($_sh): $_flag does not take the next flag as its value" "$usage rc=1" "$err rc=$rc"
+    done
+done
+assert_eq "verify: a usage error runs no check" "absent" "$([ -e "$R/ran-marker" ] && echo ran || echo absent)"
+
 # -------------------------------------------------------------------- ids --
 printf -- '-- ids\n'
 R="$TMP/ids"
