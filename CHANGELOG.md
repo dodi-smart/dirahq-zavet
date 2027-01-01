@@ -1,3 +1,9 @@
+## [1.11.2](https://github.com/dodi-smart/dirahq-zavet/compare/v1.11.1...v1.11.2) (2027-01-01)
+
+### 🐛 Bug Fixes
+
+* **plugin:** merge zavet's hooks into .cursor/hooks.json instead of replacing the file ([4ff40d4](https://github.com/dodi-smart/dirahq-zavet/commit/4ff40d4a88d8f28892e261d2e78135bf0022a0ae))
+
 ## [1.11.1](https://github.com/dodi-smart/dirahq-zavet/compare/v1.11.0...v1.11.1) (2027-01-01)
 
 ### 🐛 Bug Fixes
