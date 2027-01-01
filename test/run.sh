@@ -3185,7 +3185,9 @@ assert_eq "gate: only the named decision counts as complied" "guard_complied D-0
     "$(event_pairs "$TMP/link.log")"
 gl reset -q --hard
 
-# --- the awk matcher against `case`, its reference.
+# --- the awk matcher against `case`, its reference. One deliberate difference:
+# "[" and "]" are plain characters to zavet, because framework folders are named
+# with them (app/[id]/page.tsx), so `case` is shown each one quoted.
 G="$TMP/globs"
 mkdir -p "$G/.zavet/decisions"
 printf 'prefix: G\nid-width: 4\n' >"$G/.zavet/config"
@@ -3214,6 +3216,13 @@ app/[[...slug]]/page.tsx
 [z-a]x
 [x[^]x
 [!x[-]x
+[^ab]z.txt
+q[b
+q]b
+[id]/**
+**/[...slug]/*
+app/[[...slug]]/
+src/*/[id]/?.ts
 EOF
 cat >"$TMP/globpaths.txt" <<'EOF'
 src/a.rs
@@ -3248,12 +3257,29 @@ bx
 ^x
 -x
 dír/ünï.rs
+[ab]c.txt
+[a-c]/d.e
+app/[user-id]/page.tsx
+[z-a]x
+cz.txt
+[^ab]z.txt
+q[b
+q]b
+qb
+[id]/a/b.ts
+i/a/b.ts
+docs/[...slug]/page.tsx
+docs/s/page.tsx
+app/[[...slug]]/a/b.tsx
+src/a/b/[id]/x.ts
+src/a/i/x.ts
 EOF
 n=0
 while IFS= read -r g; do
     n=$((n + 1))
     printf -- '---\nid: G-%04d\nstatus: active\nguards:\n  - %s\n---\nb\n' "$n" "$g" >"$G/.zavet/decisions/G-$(printf %04d "$n")-g.md"
 done <"$TMP/globs.txt"
+sed 's/[][]/[&]/g' "$TMP/globs.txt" >"$TMP/globs-case.txt"
 want=""
 got=""
 while IFS= read -r p; do
@@ -3264,14 +3290,176 @@ while IFS= read -r p; do
         case "$g" in */) g="$g*" ;; esac
         # shellcheck disable=SC2254 # the pattern is the point
         case "$p" in $g) want="$want $p=$(printf 'G-%04d' "$n")" ;; esac
-    done <"$TMP/globs.txt"
+    done <"$TMP/globs-case.txt"
     for id in $(cd "$G" && sh "$Z" match "$p"); do got="$got $p=$id"; done
 done <"$TMP/globpaths.txt"
 assert_eq "matcher: awk and case agree on every pattern and path" "$want" "$got"
-printf -- '---\nid: G-0099\nstatus: active\nguards:\n  - [^ab]z.txt\n---\nb\n' >"$G/.zavet/decisions/G-0099-g.md"
-assert_eq "matcher: [^x] negates under every shell" "G-0099" "$( (cd "$G" && sh "$Z" match cz.txt; sh "$Z" match az.txt) | grep G-0099)"
-printf -- '---\nid: G-0098\nstatus: active\nguards:\n  - q[b\n---\nb\n' >"$G/.zavet/decisions/G-0098-g.md"
-assert_eq "matcher: an unclosed bracket is literal under every shell" "G-0098" "$( (cd "$G" && sh "$Z" match 'q[b'; sh "$Z" match qb) | grep G-0098)"
+# The same rule stated outright, so it does not rest on the quoting above:
+# pattern, a path it covers, a path a character class would have covered.
+run_hook() { # $1 = kind, $2 = extra JSON fields, $3 = file
+    printf '{"session_id":"s1","tool_input":{"file_path":"%s"}%s}' "${3:-$R/pkg/a}" "$2" |
+        (cd "$R" && TMPDIR="${ST:-$TMP/state}" sh "$Z" hook "$1" --flavor claude)
+}
+B="$TMP/brackets"
+new_repo "$B"
+B=$(cd "$B" && pwd -P)
+R=$B
+mkdir -p "$TMP/state"
+cat >"$TMP/brackets.txt" <<'EOF'
+src/app/invoices/[id]/page.tsx	src/app/invoices/[id]/page.tsx	src/app/invoices/i/page.tsx
+docs/[...slug]/page.tsx	docs/[...slug]/page.tsx	docs/s/page.tsx
+shop/[[...slug]]/page.tsx	shop/[[...slug]]/page.tsx	shop/s]/page.tsx
+src/api/[id]/**	src/api/[id]/a/b.ts	src/api/i/a/b.ts
+src/lib/[id]/	src/lib/[id]/a/b.ts	src/lib/d/a/b.ts
+*/[key]/?.ts	pkg/a/[key]/x.ts	pkg/a/k/x.ts
+[locale]/page.tsx	[locale]/page.tsx	l/page.tsx
+[ab]c.txt	[ab]c.txt	ac.txt
+esc/\[id\]/page.tsx	esc/[id]/page.tsx	esc/i/page.tsx
+esc/\[\[...slug\]\]/**	esc/[[...slug]]/a.ts	esc/s]/a.ts
+half/\[id]/x.ts	half/[id]/x.ts	half/i/x.ts
+EOF
+tab=$(printf '\t')
+n=0
+while IFS= read -r row; do
+    n=$((n + 1))
+    printf 'guards:\n  - %s\n' "${row%%"$tab"*}" | rec "$(printf %04d "$n")" "Bracket rule $n" active
+    printf -- '---\ntitle: Bracket spec %s\npaths:\n  - "%s"\n---\nb\n' "$n" "${row%%"$tab"*}" >"$B/.zavet/specs/s$n.md"
+done <"$TMP/brackets.txt"
+# area finds a guard that starts with a wildcard through the files git tracks.
+mkdir -p "$B/pkg/a/[key]" && echo x >"$B/pkg/a/[key]/x.ts" && git -C "$B" add pkg
+n=0
+while IFS="$tab" read -r g hit miss; do
+    n=$((n + 1))
+    id=$(printf 'D-%04d' "$n")
+    assert_eq "brackets: $g covers $hit" "$id s$n" \
+        "$(cd "$B" && sh "$Z" match "$hit") $(cd "$B" && echo "$hit" | sh "$Z" spec-match)"
+    assert_eq "brackets: $g does not cover $miss" " " \
+        "$(cd "$B" && sh "$Z" match "$miss") $(cd "$B" && echo "$miss" | sh "$Z" spec-match)"
+    case "$hit" in
+        */*) assert_has "brackets: area ${hit%/*} finds $g" "$(cd "$B" && sh "$Z" area "${hit%/*}")" "- $id " ;;
+    esac
+    command -v jq >/dev/null 2>&1 || continue
+    # The edit hook has its own, faster look-up.
+    assert_has "brackets: the edit hook holds $hit" "$(run_hook guard-edit ",\"agent_id\":\"b$n\"" "$B/$hit")" "$id"
+    assert_eq "brackets: the edit hook lets $miss through" "" "$(run_hook guard-edit ",\"agent_id\":\"b$n\"" "$B/$miss")"
+done <"$TMP/brackets.txt"
+assert_has "brackets: the decision index names the folder" "$(cd "$B" && sh "$Z" context --part decisions)" "src/api/[id]:"
+assert_has "brackets: the decision index drops the escapes" "$(cd "$B" && sh "$Z" context --part decisions)" "esc/[id]:"
+rm -f "$B"/.zavet/*/*.md
+# Folder and file names as the frameworks write them: each is its own pattern.
+cat >"$TMP/frameworks.txt" <<'EOF'
+src/app/@modal/(.)photo/[id]/page.tsx
+src/app/docs/[[...slug]]/page.tsx
+app/routes/sitemap[.]xml.tsx
+src/routes/fruits/[page=fruit]/+page.svelte
+src/routes/(app)/item/[id]/embed/+page@(app).svelte
+src/routes/[x+2e]well-known/+server.js
+src/pages/[lang]-[version]/info.astro
+src/app/(home,search)/[user].tsx
+resources/views/pages/[Post:slug].blade.php
+resources/views/pages/post/⚡create.blade.php
+src/routes/posts.{-$locale}.tsx
+EOF
+n=0
+want=""
+got=""
+while IFS= read -r g; do
+    n=$((n + 1))
+    printf 'guards:\n  - %s\n' "$g" | rec "$(printf %04d "$n")" "Framework $n" active
+done <"$TMP/frameworks.txt"
+n=0
+while IFS= read -r g; do
+    n=$((n + 1))
+    want="$want $g=$(printf 'D-%04d' "$n")"
+    got="$got $g=$(cd "$B" && sh "$Z" match "$g" | paste -sd, -)"
+done <"$TMP/frameworks.txt"
+assert_eq "brackets: every framework's folder names match themselves" "$want" "$got"
+assert_eq "brackets: and not what a class would make of them" "" "$(cd "$B" && printf '%s\n' \
+    'src/app/@modal/(.)photo/i/page.tsx' app/routes/sitemap.xml.tsx src/routes/fruits/f/+page.svelte \
+    src/routes/2well-known/+server.js src/pages/l-v/info.astro 'src/app/(home,search)/u.tsx' \
+    resources/views/pages/P.blade.php | sh "$Z" match-batch)"
+rm -f "$B"/.zavet/*/*.md
+printf -- '---\nid: D-0001\nstatus: active\nguards: [a/[id]/x.ts, "b/[[...slug]]/**", c/[id]] # see [1]\n---\nb\n' >"$B/.zavet/decisions/D-0001-b.md"
+printf -- '---\ntitle: S\npaths: [d/[id]]\n---\nb\n' >"$B/.zavet/specs/s.md"
+assert_eq "brackets: an inline list keeps them" "D-0001	a/[id]/x.ts
+D-0001	b/[[...slug]]/**
+D-0001	c/[id]
+s	d/[id]" "$(cd "$B" && sh "$Z" guards && sh "$Z" spec-paths)"
+
+# --- staleness reads a pattern the way the guards do, not the way git does.
+R="$TMP/stale"
+new_repo "$R"
+printf 'prefix: D\nid-width: 4\nspec-source: superpowers docs/superpowers src/[unit]/**\n' >"$R/.zavet/config"
+stale_rec() { # $1 = number, $2 = pattern: one decision and one spec over it
+    printf 'guards:\n  - %s\n' "$2" | rec "000$1" T active
+    printf -- '---\ntitle: S%s\npaths:\n  - %s\n---\nb\n' "$1" "$2" >"$R/.zavet/specs/s$1.md"
+}
+stale_rec 1 'src/app/[id]/**'
+stale_rec 2 'lib/\[id\]/x.ts'
+stale_rec 3 'flat/*.rs'
+stale_rec 4 'dir'
+mkdir -p "$R/docs/superpowers/specs"
+printf '# Design\n\n## Summary\nx\n' >"$R/docs/superpowers/specs/2026-10-01-unit-design.md"
+gc add -A && gc commit -qm "chore: seed"
+stale() { (cd "$R" && sh "$Z" audit) | grep '^stale-' | cut -f 1-3; }
+touch_commit() { # $1 = path, $2.. = commit arguments
+    _tc=$1
+    shift
+    mkdir -p "$R/${_tc%/*}" && echo "$_tc $(gc rev-list --count HEAD)" >"$R/$_tc" && gc add -A && gc commit -q "$@"
+}
+for p in src/app/i/a.ts lib/i/x.ts src/u/a.ts; do touch_commit "$p" -m "feat: $p"; done
+assert_eq "stale: a path only a character class would match is not drift" "" "$(stale)"
+touch_commit 'dir/x.ts' -m "feat: under a bare directory name"
+assert_eq "stale: a bare directory name covers what a guard on it covers" "$( (cd "$R" && sh "$Z" match dir/x.ts) )" "$(stale)"
+touch_commit 'src/app/[id]/a/b.ts' -m "feat: route"
+touch_commit 'src/app/[id]/a/b.ts' -m "feat: route again"
+touch_commit 'lib/[id]/x.ts' -m "feat: escaped"
+touch_commit 'flat/deep/er.rs' -m "feat: one star crosses directories"
+assert_eq "stale: brackets, escapes and a single star count as the guards read them" "stale-spec	s1	2
+stale-spec	s2	1
+stale-spec	s3	1
+stale-decision	D-0001	2
+stale-decision	D-0002	1
+stale-decision	D-0003	1" "$(stale)"
+assert_eq "stale: a row names the commits it counted, newest first" "$(gc log --format=%h --grep='route' | paste -sd' ' -)" \
+    "$( (cd "$R" && sh "$Z" audit) | awk -F '\t' '$2 == "D-0001" && /^stale-/ { print $5 }')"
+gc tag before-units
+touch_commit 'src/[unit]/a.ts' -m "feat: uncited, on the declared glob"
+touch_commit 'grown/[key]/a*b.ts' -m "feat: cited" -m "Spec: superpowers:2026-10-01-unit"
+assert_eq "stale: a grown path reads back as itself" "superpowers:2026-10-01-unit" \
+    "$(cd "$R" && echo 'grown/[key]/a*b.ts' | sh "$Z" spec-match)"
+assert_eq "stale: and as nothing else" "" "$(cd "$R" && printf 'grown/k/a*b.ts\ngrown/[key]/aXb.ts\n' | sh "$Z" spec-match)"
+touch_commit 'grown/k/a*b.ts' -m "feat: another folder"
+touch_commit 'grown/[key]/a*b.ts' -m "feat: uncited, on the grown path"
+assert_has "stale: a source unit counts declared and grown paths" "$(stale)" "stale-spec	superpowers:2026-10-01-unit	2"
+# A side branch forked before a record changed: its commits count for that
+# record only, and a merge that changed nothing itself is not one more.
+gc checkout -q -b side before-units
+touch_commit 'flat/side.rs' -m "feat: on a side branch"
+gc checkout -q -
+echo more >>"$R/.zavet/specs/s3.md" && gc add -A && gc commit -qm "docs: refresh s3"
+gc merge -q --no-edit side
+assert_eq "stale: each record counts from its own last change" "stale-spec	s1	2
+stale-spec	s2	1
+stale-spec	s3	1" "$(stale | grep 'stale-spec	s[0-9]')"
+# One that resolves a conflict in a covered file did change it: the record last
+# changed on the left, so the commit on the right counts, and so does the merge.
+gc checkout -q -b left
+touch_commit 'flat/both.rs' -m "feat: left"
+gc checkout -q -b right HEAD~1
+echo right >"$R/flat/both.rs" && gc add -A && gc commit -qm "feat: right"
+echo again >>"$R/.zavet/specs/s3.md" && gc add -A && gc commit -qm "docs: refresh s3 again"
+gc checkout -q left && echo more >>"$R/.zavet/specs/s3.md" && gc add -A && gc commit -qm "docs: refresh s3 on the left"
+gc merge -q right >/dev/null 2>&1
+git -C "$R" checkout -q --ours .zavet/specs/s3.md && echo resolved >"$R/flat/both.rs" && gc add -A && gc commit -qm "Merge branch right"
+assert_eq "stale: a merge counts for what it changed itself" "stale-spec	s3	2" "$(stale | grep 'stale-spec	s3')"
+cp "$R/.zavet/decisions/D-0001-r.md" "$R/.zavet/decisions/D-0001-twin.md" && gc add -A && gc commit -qm "docs: a second D-0001"
+assert_lacks "stale: an id two records claim is not counted for either" "$(stale)" "D-0001"
+# An unrelated history merged in brings a commit with no parent to compare with.
+gc checkout -q --orphan imported && gc rm -rqf . && touch_commit 'flat/imported.rs' -m "feat: the first commit of an import"
+gc checkout -q left && gc merge -q --allow-unrelated-histories -m "chore: merge the import" imported
+assert_eq "stale: the first commit of a merged-in history counts" "stale-spec	s3	3" "$(stale | grep 'stale-spec	s3')"
+R="$TMP/links"
 assert_eq "matcher: works where no temp file can be written" "D-0003" \
     "$(cd "$R" && TMPDIR=/nonexistent/zavet sh "$Z" match src/api/a)"
 
@@ -3308,40 +3496,36 @@ assert_eq "hooks.json asks for every part" "rules,decisions,specs" "$want"
 
 if command -v jq >/dev/null 2>&1; then
     printf -- '---\nid: D-0001\ntitle: One\nstatus: active\ncorrected-by: D-0002\nguards: [pkg/**]\n---\n\n## Decision\n\nBody of one.\n' >"$R/.zavet/decisions/D-0001-x.md"
-    hk() { # $1 = kind, $2 = extra JSON fields, $3 = file
-        printf '{"session_id":"s1","tool_input":{"file_path":"%s"}%s}' "${3:-$R/pkg/a}" "$2" |
-            (cd "$R" && TMPDIR="${ST:-$TMP/state}" sh "$Z" hook "$1" --flavor claude)
-    }
-    out=$(hk note-read "")
+    out=$(run_hook note-read "")
     assert_has "read: names the decision" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)" "- D-0001 — One"
     assert_eq "read: never decides" "null" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.permissionDecision)"
-    assert_eq "read: once per agent" "" "$(hk note-read "")"
-    out=$(hk guard-edit "" | jq -r .hookSpecificOutput.permissionDecisionReason)
+    assert_eq "read: once per agent" "" "$(run_hook note-read "")"
+    out=$(run_hook guard-edit "" | jq -r .hookSpecificOutput.permissionDecisionReason)
     assert_has "edit: a read notice does not use up the guard" "$out" "Body of one."
     assert_has "edit: leads with the correction" "$out" "!! READ WITH D-0002"
-    assert_eq "edit: the retry passes" "" "$(hk guard-edit "")"
-    assert_has "edit: a subagent has its own memory" "$(hk guard-edit ',"agent_id":"a1"')" '"deny"'
-    assert_eq "edit: which is remembered too" "" "$(hk guard-edit ',"agent_id":"a1"')"
+    assert_eq "edit: the retry passes" "" "$(run_hook guard-edit "")"
+    assert_has "edit: a subagent has its own memory" "$(run_hook guard-edit ',"agent_id":"a1"')" '"deny"'
+    assert_eq "edit: which is remembered too" "" "$(run_hook guard-edit ',"agent_id":"a1"')"
     assert_has "commit: tool_input as a string does not disable the guard" \
         "$(printf 'x\n' >"$R/pkg/s"; git -C "$R" add pkg/s; printf '{"tool_input":"{}","command":"git commit -m x","cwd":"%s"}' "$R" | (cd "$R" && sh "$Z" hook guard-commit --flavor cursor); git -C "$R" rm -qf --cached pkg/s)" "deny"
-    hk reset ',"source":"startup"'
-    assert_eq "reset: only compaction clears it" "" "$(hk guard-edit "")"
-    hk reset ',"source":"compact"'
-    assert_has "reset: after compaction the record is shown again" "$(hk guard-edit "")" '"deny"'
+    run_hook reset ',"source":"startup"'
+    assert_eq "reset: only compaction clears it" "" "$(run_hook guard-edit "")"
+    run_hook reset ',"source":"compact"'
+    assert_has "reset: after compaction the record is shown again" "$(run_hook guard-edit "")" '"deny"'
     # No state file means a held edit would be held again on every retry. It
     # goes through, but not silently.
-    out=$(ST=/nonexistent/zavet hk guard-edit "")
+    out=$(ST=/nonexistent/zavet run_hook guard-edit "")
     assert_eq "edit: unwritable state does not hold the edit" "null" "$(printf '%s' "$out" | jq -c .hookSpecificOutput.permissionDecision)"
     assert_has "edit: but the agent still gets the record" "$(printf '%s' "$out" | jq -r .hookSpecificOutput.additionalContext)" "=== D-0001"
-    assert_eq "edit: an unguarded path is silent" "" "$(hk guard-edit "" "$R/other/a")"
-    out=$(hk guard-edit ',"agent_id":"b"' "$R/area1/sub/f" | jq -r .hookSpecificOutput.permissionDecisionReason)
+    assert_eq "edit: an unguarded path is silent" "" "$(run_hook guard-edit "" "$R/other/a")"
+    out=$(run_hook guard-edit ',"agent_id":"b"' "$R/area1/sub/f" | jq -r .hookSpecificOutput.permissionDecisionReason)
     assert_has "edit: many decisions are listed by directive" "$out" "14 recorded decisions"
     n=300
     while [ "$n" -lt 340 ]; do
         n=$((n + 1))
         printf -- '---\nid: D-%04d\ntitle: Many\nstatus: active\nguards: [many/**]\n---\n\n## Agent directives\n\n- %0300d\n' "$n" 0 >"$R/.zavet/decisions/D-0$n-x.md"
     done
-    many=$(hk guard-edit ',"agent_id":"c"' "$R/many/f" | jq -r .hookSpecificOutput.permissionDecisionReason)
+    many=$(run_hook guard-edit ',"agent_id":"c"' "$R/many/f" | jq -r .hookSpecificOutput.permissionDecisionReason)
     assert_has "edit: a cut reason is cut" "$many" "(cut to fit"
     assert_has "edit: but still names every decision" "$many" "D-0340"
     # shellcheck disable=SC2016

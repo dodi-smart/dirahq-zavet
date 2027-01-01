@@ -13,7 +13,8 @@ flips, no verification. It surfaces what a human should look at.
    (blocked/complied counts strengthen the pressure signal below).
 2. Run the deterministic sweep (works without dira):
    `sh "${CLAUDE_PLUGIN_ROOT}/bin/zavet" audit` — type-tagged TSV rows:
-   `stale-spec slug n since-sha`, `stale-decision id n since-sha`,
+   `stale-spec slug n since-sha latest-shas`,
+   `stale-decision id n since-sha latest-shas`,
    `guard-pressure id glob matched total`, `uncovered-invariant id file`,
    `long-record id lines`, `style-flag id-or-slug metric count`, and, for repos
    with spec sources, the drift rows described in step 9 and the rule-source
@@ -21,15 +22,16 @@ flips, no verification. It surfaces what a human should look at.
 3. **Conflicts** (unless focused elsewhere): for each `stale-decision`,
    worst drift first, open the record
    (`sh "${CLAUDE_PLUGIN_ROOT}/bin/zavet" decision-path <id>`), read its
-   Decision and Agent directives, then inspect the drift window —
-   `git log --oneline <since-sha>..HEAD -- <its guard globs>` — and judge
+   Decision and Agent directives, then inspect the commits it names with
+   `git show --stat <sha>` (`latest-shas` holds up to five, newest first, out of
+   `n` since `since-sha`) and judge
    whether the code still complies. Honesty rules govern: every claim must
    trace to a file you actually opened (open at most ~3 per finding);
    records with `verified: false` are cited only as *unverified —
    hypothesis*; never invent rationale. Report each conflict as: decision id
    — what it requires — which commit/file appears to diverge — confidence.
-4. **Stale specs**: list slug, commit count, and a couple of sample commit
-   subjects from the window. Suggested action is `/zavet:spec` to bring the
+4. **Stale specs**: list slug, commit count, and the subjects of a couple of
+   commits from `latest-shas`. Suggested action is `/zavet:spec` to bring the
    living document current — never edit the spec inside the audit.
 5. **Guard pressure**: flag guards whose matched-file count is large in
    absolute terms or relative to the repo. Rationale from /zavet:decide:

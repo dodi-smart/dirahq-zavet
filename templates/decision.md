@@ -6,6 +6,7 @@ title: Short imperative summary of the decision
 status: active
 # Guard globs: `*` and `**` both cross directory boundaries (so `src/*.rs`
 # also matches nested files); a trailing `/` prefix-matches the directory.
+# Write folder names with brackets as they are: `app/[id]/page.tsx`.
 guards:
   - path/or/glob/of/code/this/decision/shapes/**
 # How anyone would know this decision still holds, as `label :: command`.
