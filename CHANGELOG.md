@@ -1,3 +1,10 @@
+## [1.12.0](https://github.com/dodi-smart/dirahq-zavet/compare/v1.11.3...v1.12.0) (2027-01-01)
+
+### ✨ Features
+
+* **plugin:** accept seen: on a decision that records a mistake ([f8aa760](https://github.com/dodi-smart/dirahq-zavet/commit/f8aa760f5e435c31c3ba67d76916d7af9ad68687))
+* **plugin:** name specs whose code is gone in zavet audit and check ([4ef8c83](https://github.com/dodi-smart/dirahq-zavet/commit/4ef8c8340d9814b39e1820a92e5431dd001d4982))
+
 ## [1.11.3](https://github.com/dodi-smart/dirahq-zavet/compare/v1.11.2...v1.11.3) (2027-01-01)
 
 ### 🐛 Bug Fixes
