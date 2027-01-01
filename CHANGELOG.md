@@ -1,3 +1,10 @@
+## [1.11.1](https://github.com/dodi-smart/dirahq-zavet/compare/v1.11.0...v1.11.1) (2027-01-01)
+
+### 🐛 Bug Fixes
+
+* **plugin:** match files whose names git quotes in the commit gate, check and audit ([ae25a22](https://github.com/dodi-smart/dirahq-zavet/commit/ae25a22841439524b934e7681b972b3e39b10ef2))
+* **plugin:** read [ and ] in guards and paths as plain characters, not a character class ([5b290d0](https://github.com/dodi-smart/dirahq-zavet/commit/5b290d0569839b0ec4bd42125e3e159d864f0f4e))
+
 ## [1.11.0](https://github.com/dodi-smart/dirahq-zavet/compare/v1.10.0...v1.11.0) (2026-12-26)
 
 ### ✨ Features
