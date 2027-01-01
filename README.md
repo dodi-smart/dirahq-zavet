@@ -174,7 +174,8 @@ whichever of the two is missing (the import lines, or `hk install`) instead of
 as without hk.
 
 Requirements: `git`, POSIX `sh`, `awk`. Hooks additionally use `jq` (they
-silently no-op without it). `dira` is optional.
+silently no-op without it), and so does `zavet adapters` to merge into an existing
+`.cursor/hooks.json`. `dira` is optional.
 
 ## Cross-harness support
 
@@ -206,7 +207,11 @@ do, Grok skips them silently.
 commit wall needs, but do not say whether `preToolUse` can deny a file edit. The
 hook is wired either way: if it can, the guard behaves as it does on Claude Code
 and Grok Build; if it cannot, the hook is a no-op and the git-hook floor is what
-holds. Enable it with `zavet adapters --cursor`.
+holds. Enable it with `zavet adapters --cursor`. Cursor has one
+`.cursor/hooks.json` per project, so zavet adds its two entries to the file and
+keeps every hook another tool put there. Changing a file that already exists
+needs `jq`; without it, or if the file is not valid JSON, zavet leaves it alone,
+says so and exits 1. A file with no zavet entry is never touched without the flag.
 
 ² Nothing intercepts the edit, so the ambient skill and `AGENTS.md` both instruct
 the agent to run `.zavet/bin/zavet match <path>` before editing. The commit is
@@ -267,7 +272,7 @@ The cross-harness subcommands, in the order you would meet them:
 |---|---|
 | `zavet spec-sources [--detect] [--write] [--json]` | Find spec frameworks in the repo (`openspec/`, `.specify/` + `specs/`, `_bmad/` plus its output folder, `docs/superpowers/`). `--detect` prints findings and writes nothing; `--write` adds `spec-source:` lines to `.zavet/config`. `zavet init` runs the same detection. The report also lists the framework rule files each source brings ([Rule sources](#rule-sources)); `--json` prints sources and rule sources as JSON Lines, metadata only. |
 | `zavet specs --json [--with-text]` | Every spec as JSON Lines, native and source-backed, one row per unit. No requirement or task text unless `--with-text`. See [Spec sources](#spec-sources). |
-| `zavet adapters [--check] [--cursor] [--grok] [--hk]` | Write (or drift-check) everything a repo needs off Claude Code: the vendored CLI, the `AGENTS.md` block, the git-hook templates, `.grok/rules/` + `.grok/hooks/` with `--grok` or when the repo already has a `.grok/`, optionally `.cursor/hooks.json`, and `.zavet/hk/Zavet.pkl` when the repo has an `hk.pkl`. Run by `zavet init`; re-run after upgrading the plugin. |
+| `zavet adapters [--check] [--cursor] [--grok] [--hk]` | Write (or drift-check) everything a repo needs off Claude Code: the vendored CLI, the `AGENTS.md` block, the git-hook templates, `.grok/rules/` + `.grok/hooks/` with `--grok` or when the repo already has a `.grok/`, `.cursor/hooks.json` with `--cursor` or when it already holds zavet's hooks (merged into the file, never replacing it), and `.zavet/hk/Zavet.pkl` when the repo has an `hk.pkl`. Run by `zavet init`; re-run after upgrading the plugin. |
 | `zavet hooks install` | Point `core.hooksPath` at `.zavet/githooks` to activate the enforcement floor. Refuses to take over a `core.hooksPath` that already belongs to Husky or lefthook, and prints the one line to add instead. In a repo with an `hk.pkl` it never touches `core.hooksPath`: it checks that `hk.pkl` runs the zavet steps and that hk's hooks are installed. |
 | `zavet gate` | The guard wall over a prospective commit — staged paths plus the message it is about to carry. What every hook calls. |
 | `zavet hook <kind>` | Run a guard over a harness event on stdin (`guard-edit`, `guard-commit`, `note-read`, `subagent`, `reset`, `refresh`). The generated hook configs call this. |

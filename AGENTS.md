@@ -12,7 +12,7 @@ covers only what an agent gets wrong here.
 
 | Path | What it is |
 |---|---|
-| `bin/zavet` | The whole implementation. POSIX sh, ~4900 lines, no runtime deps beyond `git`/`awk`/`sed` (`jq` is a soft dep of the hooks only). |
+| `bin/zavet` | The whole implementation. POSIX sh, ~4900 lines, no runtime deps beyond `git`/`awk`/`sed` (`jq` is a soft dep of the hooks, and of merging into an existing `.cursor/hooks.json`). |
 | `commands/*.md` | The nine workflows, as Claude Code slash commands. **Canonical prose.** |
 | `skills/zavet/SKILL.md` | The ambient knowledge-layer skill. **Canonical prose.** |
 | `.agents/skills/**` | **Generated.** Portable Agent Skills derived from the two rows above. |
@@ -87,6 +87,12 @@ cheap text gate on the Bash command string, not a shell parse, so `git ci` — a
 user alias for `commit` — passes the live hook undetected. The commit-msg git
 hook and `zavet check` in CI are what catch those, since both see the real
 commit after Git has already expanded the alias.
+
+**A file another tool also writes is merged, never replaced.** `.cursor/hooks.json`
+is the one such file `zavet adapters` writes: Cursor reads a single hooks file per
+project. Writing it whole deleted other tools' hooks on every update. Add zavet's
+entries, keep everything else, and when that is not possible leave the file alone
+and say so.
 
 **`zavet deny` output shapes are per-harness and cannot be guessed.** Claude Code
 reads `hookSpecificOutput.permissionDecision`; Grok Build reads a flat

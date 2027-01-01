@@ -5349,6 +5349,12 @@ ctx_write() { # $1 = renderer, $2 = root, $3 = repo-relative path
         return 0
     fi
     mkdir -p "$(dirname -- "$2/$3")" 2>/dev/null || { rm -f "$_t"; return 1; }
+    # `mv` would replace a symlink with a file and leave its target stale.
+    if [ -L "$2/$3" ]; then
+        cat "$_t" >"$2/$3" 2>/dev/null || { rm -f "$_t"; return 1; }
+        rm -f "$_t"
+        return 0
+    fi
     mv "$_t" "$2/$3" 2>/dev/null || { rm -f "$_t"; return 1; }
 }
 
@@ -6005,17 +6011,55 @@ EOF
 # exactly as on Claude Code and Grok Build, and if it cannot, the hook is a
 # no-op and the git-hook floor is what holds. Not claimed as working in the
 # README until someone confirms it against a real Cursor build.
+#
+# Cursor reads one `.cursor/hooks.json` per project, so the file is shared: other
+# tools register hooks in it too. An existing file is therefore merged, never
+# replaced. Writing the whole file here once deleted another tool's hooks. The
+# merge appends zavet's two entries and leaves every other key as it was; a file
+# that already has both is printed back byte for byte, so its owner's formatting
+# is not drift. The exit status is non-zero, with nothing to write, when the file
+# is not JSON of the expected shape, or needs an edit and there is no `jq`.
 ctx_render_cursor_hooks() { # $1 = root
+    _cf="$1/$ZAVET_CURSOR_HOOKS"
+    _cc="$ZAVET_BIN_REL hook guard-commit --flavor cursor"
+    _ce="$ZAVET_BIN_REL hook guard-edit --flavor cursor"
+    [ ! -s "$_cf" ] || [ -r "$_cf" ] || return 1
+    if grep -q '[^[:space:]]' "$_cf" 2>/dev/null; then
+        if ! command -v jq >/dev/null 2>&1; then
+            grep -qF "$_cc" "$_cf" && grep -qF "$_ce" "$_cf" || return 1
+            cat "$_cf"
+            return
+        fi
+        # An entry counts by what its command contains, so `./.zavet/bin/zavet …` is
+        # not added a second time. zavet's own `_generated` note says "do not edit",
+        # which is wrong once the file is shared; another tool's note stays.
+        # shellcheck disable=SC2016 # $ev, $cmd, $c and $e are jq variables
+        _cq='def has($cmd): (.command? | strings | contains($cmd)) // false;
+            def own($ev; $cmd): .hooks[$ev] |= ((. // []) |
+                if any(.[]; has($cmd)) then . else . + [{command: $cmd}] end);
+            def merged: .version //= 1
+                | own("beforeShellExecution"; $c) | own("preToolUse"; $e)
+                | if all(.hooks[][]; has($c) or has($e)) then .
+                  elif (._generated | strings | contains("zavet adapters")) // false then del(._generated)
+                  else . end;'
+        _cm=$(jq --arg c "$_cc" --arg e "$_ce" "$_cq merged" "$_cf" 2>/dev/null) && [ -n "$_cm" ] || return 1
+        if jq -e --arg c "$_cc" --arg e "$_ce" "$_cq . == merged" "$_cf" >/dev/null 2>&1; then
+            cat "$_cf"
+        else
+            printf '%s\n' "$_cm"
+        fi
+        return
+    fi
     cat <<EOF
 {
   "_generated": "by \`zavet adapters --cursor\` — do not edit; re-run zavet adapters",
   "version": 1,
   "hooks": {
     "beforeShellExecution": [
-      { "command": "$ZAVET_BIN_REL hook guard-commit --flavor cursor" }
+      { "command": "$_cc" }
     ],
     "preToolUse": [
-      { "command": "$ZAVET_BIN_REL hook guard-edit --flavor cursor" }
+      { "command": "$_ce" }
     ]
   }
 }
@@ -6136,9 +6180,10 @@ cmd_adapters() {
         esac
     done
     root=$(zavet_root)
-    # An existing .cursor/hooks.json means the repo already opted in; keep
-    # refreshing it without needing the flag every time.
-    [ -f "$root/$ZAVET_CURSOR_HOOKS" ] && _cursor=1
+    # A .cursor/hooks.json that names zavet means the repo already opted in; keep
+    # refreshing it without needing the flag every time. The file alone says
+    # nothing: another tool may have written it.
+    grep -qF "$ZAVET_BIN_REL hook " "$root/$ZAVET_CURSOR_HOOKS" 2>/dev/null && _cursor=1
     # Grok is opt-in the same way: `--grok`, or a `.grok/` the repo already has
     # (every repo that ran zavet before this was opt-in does).
     [ -d "$root/$ZAVET_GROK_DIR" ] && _grok=1
@@ -6148,6 +6193,15 @@ cmd_adapters() {
     _tab=$(printf '\t')
     _stale=0
     _wrote=0
+    _unmerged=0
+    # Asked before anything is written, so one file zavet cannot merge does not
+    # stop the others from being refreshed.
+    if [ "$_cursor" -eq 1 ] && ! ctx_render_cursor_hooks "$root" >/dev/null; then
+        printf 'zavet: %s left as it is — merging the zavet hooks into it needs jq and valid hooks JSON\n' \
+            "$ZAVET_CURSOR_HOOKS" >&2
+        _cursor=0
+        _unmerged=1
+    fi
 
     # The vendored CLI first: every other artifact names it.
     if [ "$_check" -eq 1 ]; then
@@ -6190,7 +6244,7 @@ $(adapters_table "$_cursor" "$_hk" "$_grok")
 EOF
 
     if [ "$_check" -eq 1 ]; then
-        [ "$_stale" -eq 0 ] || return 1
+        [ "$_stale" -eq 0 ] && [ "$_unmerged" -eq 0 ] || return 1
         printf 'zavet: adapters up to date\n'
         return 0
     fi
@@ -6210,6 +6264,7 @@ EOF
                 "$ZAVET_GITHOOKS_DIR"
         fi
     fi
+    [ "$_unmerged" -eq 0 ]
 }
 
 githooks_installed() { # $1 = root
