@@ -1,3 +1,15 @@
+## [1.11.3](https://github.com/dodi-smart/dirahq-zavet/compare/v1.11.2...v1.11.3) (2027-01-01)
+
+### 🐛 Bug Fixes
+
+* **plugin:** compare spec slugs as plain text in verify --paths ([567c2c1](https://github.com/dodi-smart/dirahq-zavet/commit/567c2c19c628c4a21e1701c773e51db1c46d3f72))
+* **plugin:** fail verify on an unreadable record and still check the others ([a4f79a8](https://github.com/dodi-smart/dirahq-zavet/commit/a4f79a832f4924241d5ee4ace6bfdc30cadda8be))
+* **plugin:** reject an empty --id, --spec or --grep instead of running every check ([bda29a3](https://github.com/dodi-smart/dirahq-zavet/commit/bda29a3961a36cec14af84d0937b4e77893d58d9))
+
+### 👷 Continuous Integration
+
+* **ci:** fetch the full history for the version check ([e978e9e](https://github.com/dodi-smart/dirahq-zavet/commit/e978e9ecebb7db82e505aca6be590126aa990f9f))
+
 ## [1.11.2](https://github.com/dodi-smart/dirahq-zavet/compare/v1.11.1...v1.11.2) (2027-01-01)
 
 ### 🐛 Bug Fixes
