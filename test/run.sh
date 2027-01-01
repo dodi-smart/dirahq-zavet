@@ -667,6 +667,53 @@ assert_eq "verify --paths compares a slug as plain text" "PASS	axb	chk rc=0" "$o
 out=$( (cd "$R" && sh "$Z" verify --paths src/pq/f.ts 2>/dev/null) ); rc=$?
 assert_eq "verify --paths finds a slug that holds a bracket" "FAIL	p[q	chk rc=1" "$out rc=$rc"
 
+R="$TMP/verify-unreadable"
+new_repo "$R"
+mk_check_spec beta 'src/**' false
+for _bad in alpha zeta; do
+    ln -s /nonexistent "$R/.zavet/specs/$_bad.md"
+    out=$( (cd "$R" && sh "$Z" verify 2>"$TMP/bad.err") ); rc=$?
+    assert_eq "verify: a dangling $_bad.md hides no other spec" "FAIL	beta	chk rc=1" "$out rc=$rc"
+    assert_eq "verify: it names $_bad.md" "zavet: cannot read .zavet/specs/$_bad.md" "$(grep 'cannot read' "$TMP/bad.err")"
+    out=$( (cd "$R" && sh "$Z" spec-checks 2>&1) ); rc=$?
+    assert_eq "spec-checks: a dangling $_bad.md is skipped" "beta	chk	false rc=0" "$out rc=$rc"
+    assert_eq "specs and spec-paths: so are they" "beta beta" \
+        "$( (cd "$R" && sh "$Z" specs 2>&1) | cut -f 1) $( (cd "$R" && sh "$Z" spec-paths 2>&1) | cut -f 1)"
+    rm "$R/.zavet/specs/$_bad.md"
+done
+mk_check_spec beta 'src/**' true
+mkdir "$R/.zavet/specs/folder.md"
+out=$( (cd "$R" && sh "$Z" verify 2>"$TMP/bad.err") ); rc=$?
+assert_eq "verify: passing checks do not hide an unreadable record" "PASS	beta	chk rc=1" "$out rc=$rc"
+assert_eq "verify: a directory named like a record is one" "zavet: cannot read .zavet/specs/folder.md" "$(grep 'cannot read' "$TMP/bad.err")"
+rmdir "$R/.zavet/specs/folder.md"
+rm "$R/.zavet/specs/beta.md"
+ln -s /nonexistent "$R/.zavet/specs/only.md"
+out=$( (cd "$R" && sh "$Z" verify 2>"$TMP/bad.err") ); rc=$?
+assert_eq "verify: the only record being unreadable is a failure" "zavet: cannot read .zavet/specs/only.md
+zavet: no checks matched rc=1" "$(cat "$TMP/bad.err") rc=$rc"
+rm "$R/.zavet/specs/only.md"
+printf -- '---\nid: D-0001\ntitle: T\nstatus: active\nchecks: [ok :: true]\n---\nb\n' >"$R/.zavet/decisions/D-0001-a.md"
+ln -s /nonexistent "$R/.zavet/decisions/D-0002-b.md"
+out=$( (cd "$R" && sh "$Z" verify --id D-0001 2>"$TMP/bad.err") ); rc=$?
+assert_eq "verify: a dangling decision fails a call for another one" "PASS	D-0001	ok rc=1" "$out rc=$rc"
+assert_eq "verify: and is named" "zavet: cannot read .zavet/decisions/D-0002-b.md" "$(grep 'cannot read' "$TMP/bad.err")"
+
+# A file name is not a pattern: "[a]b" must not be read as "ab".
+R="$TMP/verify-bracket-name"
+new_repo "$R"
+mk_check_spec '[a]b' 'src/**' false
+mk_check_spec ab 'src/**' true
+out=$( (cd "$R" && sh "$Z" verify 2>/dev/null) ); rc=$?
+assert_eq "verify: a spec name with a bracket is not a pattern" "FAIL	[a]b	chk
+PASS	ab	chk rc=1" "$out rc=$rc"
+rm "$R"/.zavet/specs/*.md
+printf -- '---\nid: D-0001\ntitle: T\nstatus: active\nchecks: [bad :: false]\n---\nb\n' >"$R/.zavet/decisions/D-0001-[a]b.md"
+printf -- '---\nid: D-0001\ntitle: T\nstatus: active\nchecks: [good :: true]\n---\nb\n' >"$R/.zavet/decisions/D-0001-ab.md"
+out=$( (cd "$R" && sh "$Z" verify 2>/dev/null) ); rc=$?
+assert_eq "verify: nor is the name of a decision" "FAIL	D-0001	bad
+PASS	D-0001	good rc=1" "$out rc=$rc"
+
 # -------------------------------------------------------------------- ids --
 printf -- '-- ids\n'
 R="$TMP/ids"
