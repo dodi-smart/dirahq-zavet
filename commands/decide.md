@@ -32,7 +32,8 @@ Record a decision: $ARGUMENTS
      decision, and belongs in `/zavet:spec` instead.
    - Frontmatter: `id`, `title`, `status: active`, `guards` (path globs of the
      code this decision shapes — as narrow as possible; over-broad guards cause
-     alert fatigue), optional `supersedes: <ID>` or `amends: <ID>` (one id or
+     alert fatigue; folder names with brackets such as `app/[id]/` go in as they
+     are), optional `supersedes: <ID>` or `amends: <ID>` (one id or
      a list), optional `checks`,
      `origin: recorded`, `verified: true`.
    - Look first: `sh "${CLAUDE_PLUGIN_ROOT}/bin/zavet" area <path>` and

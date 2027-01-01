@@ -12,9 +12,11 @@ verified: false
 # confidence — low | med | high, self-assessed coverage.
 confidence: med
 date: 1970-01-01
-# Git pathspecs the spec covers. `*`/`**` glob; commits touching these after
-# the spec's last update mark it stale. For `designed` specs the paths may
-# not exist yet — staleness starts once commits touch them.
+# What the spec covers, in the same patterns as a decision's guards: `*` and
+# `**` both cross directories, a trailing `/` covers the directory, and folder
+# names with brackets (`app/[id]/`) are written as they are. Commits touching
+# these after the spec's last update mark it stale. For `designed` specs the
+# paths may not exist yet — staleness starts once commits touch them.
 paths:
   - path/or/glob/this/spec/covers/**
 # Decisions that shaped this feature. Optional — decision-id references anywhere

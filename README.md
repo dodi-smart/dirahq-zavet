@@ -575,6 +575,24 @@ the old record, `amends: <OLD-ID>` changes part of it while the rest stands and
 the old file stays untouched. All four keys take one id, an inline list, a block
 list, or the key repeated.
 
+### Path patterns
+
+`guards:` in a decision, `paths:` in a spec and the globs on a `spec-source:`
+line are all read the same way, by the hooks, `zavet check` and `zavet audit`.
+Paths are relative to the repo root.
+
+| Pattern | Covers |
+|---|---|
+| `*` or `**` | any run of characters, `/` included, so `src/*.rs` also covers `src/a/b.rs` |
+| `?` | any one character |
+| a trailing `/` | everything under that directory |
+| `[` and `]` | themselves, so a Next.js folder is written as it is: `app/[id]/page.tsx`, `app/[[...slug]]/**` |
+| `\` | makes the next character plain: `\*` is a star. `\[id\]` still works and means `[id]` |
+
+There are no character classes: `[ab]` covers a path that contains `[ab]`, not
+`a` or `b`. List one pattern per name instead. These are not git pathspecs
+either: a directory without its trailing `/` covers nothing inside it.
+
 ### Checks
 
 A check binds an invariant to the command that proves it:
@@ -753,7 +771,7 @@ origin: session          # designed | session | reverse-engineered
 verified: false          # true only after a human confirms spec matches code
 confidence: high         # low | med | high
 date: 2026-07-16
-paths:                   # git pathspecs the spec covers (globs allowed)
+paths:                   # what the spec covers, same patterns as guards
   - cli/dirad/src/capture.rs
 decisions: [D-0001]      # optional; body D-refs auto-link too
 ---

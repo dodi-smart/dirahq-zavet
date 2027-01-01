@@ -289,8 +289,9 @@ function relpath(p) {
     while (p ~ /^\.\//) sub(/^\.\//, "", p)
     return p
 }
-# true when relative path p is absolute, climbs out with .., holds a glob
-# character or reaches into .zavet
+# true when relative path p is absolute, climbs out with .., holds a character
+# the shell or a git pathspec would expand ("[" too: roots reach both as they
+# are, unlike guards) or reaches into .zavet
 function unsafe_rel(p) {
     return p ~ /^\// || p ~ /(^|\/)\.\.(\/|$)/ || p ~ /[*?[]/ || p == ".zavet" || index(p, ".zavet/") == 1
 }
@@ -1641,14 +1642,18 @@ cmd_match() {
 #
 # The dialect is that of a shell `case` pattern: "/" is not special, so a single
 # "*" already crosses directories, "**" means the same as "*", and a trailing
-# "/" prefix-matches. The suite compares this with `case` itself over a table of
-# awkward patterns. `[^x]` means "not x" here; shells disagree on that one.
+# "/" prefix-matches. One deliberate difference: "[" and "]" are plain characters,
+# because framework folders are named with them (Next.js: app/[id]/page.tsx,
+# app/[[...slug]]) and a class would guard app/i/page.tsx instead. There are no
+# character classes. A backslash still makes the next character plain, so an
+# escaped `\[id\]` reads the same as `[id]`. The suite compares this with `case`
+# itself, brackets quoted, over a table of awkward patterns.
 #
 # Regex characters are escaped through a bracket expression, because BSD awk and
 # gawk disagree about which backslash escapes exist.
 # shellcheck disable=SC2016 # awk text, not shell
 ZAVET_AWK_GLOB='
-function globre(g,    out, i, c, j) {
+function globre(g,    out, i, c) {
     while (index(g, "**")) sub(/\*\*/, "*", g)
     if (g ~ /\/$/) g = g "*"
     out = "^"
@@ -1656,63 +1661,48 @@ function globre(g,    out, i, c, j) {
         c = substr(g, i, 1)
         if (c == "*") out = out ".*"
         else if (c == "?") out = out "."
-        else if (c == "[") {
-            # A class needs a closer after at least one member; without one
-            # the bracket is literal, as it is to `case`.
-            j = i + 1
-            if (substr(g, j, 1) == "!" || substr(g, j, 1) == "^") j++
-            if (substr(g, j, 1) == "]") j++
-            while (j <= length(g) && substr(g, j, 1) != "]") {
-                # [:alpha:] holds a "]" that does not close the class.
-                if (substr(g, j, 2) == "[:" && match(substr(g, j), /^\[:[a-z]+:\]/)) j += RLENGTH
-                else j++
-            }
-            if (j > length(g)) { out = out "[[]"; continue }
-            out = out classre(substr(g, i + 1, j - i - 1))
-            i = j
-        }
         else if (c == "\\") { i++; out = out lit(substr(g, i, 1)) }
         else out = out lit(c)
     }
     return out "$"
 }
-# The members of a glob class as a regex. Copying them verbatim is not safe: gawk
-# exits on a backwards range (`[user-id]` holds r-i) and on `[.` (the Next.js
-# segment `[[...slug]]`), and one such guard would switch every other guard off.
-# So members become alternatives, and a backwards range matches nothing.
-function classre(s,    neg, k, c, d, out, tail) {
-    neg = (s ~ /^[!^]/)
-    if (neg) s = substr(s, 2)
-    if (ASCII == "") for (k = 32; k < 127; k++) ASCII = ASCII sprintf("%c", k)
-    out = tail = ""
-    for (k = 1; k <= length(s); k++) {
-        c = substr(s, k, 1); d = substr(s, k + 2, 1)
-        if (match(substr(s, k), /^\[:[a-z]+:\]/)) {
-            c = substr(s, k, RLENGTH); k += RLENGTH - 1
-            out = out (neg ? c : "|[" c "]")
-        } else if (substr(s, k + 1, 1) == "-" && d != "") {
-            k += 2
-            if (index(ASCII, c) && index(ASCII, d) ? index(ASCII, c) > index(ASCII, d) : c > d) continue
-            # "^" cannot open a bracket, so step over it: "_" is the next one.
-            if (!neg && c == "^") { out = out "|\\^"; if (d == "^") continue; c = "_" }
-            c = (c == "\\" ? "\\\\" : c) "-" (d == "\\" ? "\\\\" : d)
-            out = out (neg ? c : "|[" c "]")
-        } else if (!neg) out = out "|" lit(c)
-        # Special inside brackets, so each goes where it is plain.
-        else if (c == "]") out = c out
-        else if (c == "[" || c == "-") { if (!index(tail, c)) tail = (c == "[" ? c tail : tail c) }
-        else out = out (c == "\\" ? "\\\\" : c)
+# The literal start of a glob: everything before its first wildcard, escapes
+# resolved, so it can be compared with a path.
+function globhead(g,    out) {
+    out = ""
+    while (match(g, /[*?\\]/)) {
+        out = out substr(g, 1, RSTART - 1)
+        if (substr(g, RSTART, 1) != "\\") return out
+        out = out substr(g, RSTART + 1, 1); g = substr(g, RSTART + 2)
     }
-    if (neg) return (out tail == "") ? "." : "[^" out tail "]"
-    return out == "" ? "\001" : "(" substr(out, 2) ")"
+    return out g
 }
-# One "key<TAB>glob" row of a table, into key[], glob[] and re[]. False when
-# the row names no glob.
+# The other way round: a path as a glob that matches only that path.
+function globesc(p,    out, i, c) {
+    out = ""
+    for (i = 1; i <= length(p); i++) {
+        c = substr(p, i, 1)
+        out = out (c == "\\" || c == "*" || c == "?" ? "\\" : "") c
+    }
+    return out
+}
+# One "key<TAB>glob" row of a table, into key[] and glob[]. False when the row
+# names no glob.
 function globrow(line,    i) {
     i = index(line, "\t")
     if (i < 2 || i == length(line)) return 0
-    key[++n] = substr(line, 1, i - 1); glob[n] = substr(line, i + 1); re[n] = globre(glob[n])
+    key[++n] = substr(line, 1, i - 1); glob[n] = substr(line, i + 1)
     return 1
+}
+# Does glob g cover path p? The one place that decides it. The literal start
+# rules out nearly every glob for almost nothing, so a regex is only built, once,
+# for the rest. A regex held in a variable is not cheap: past a few dozen of them
+# BSD awk compiles each one again on every use.
+function covered(p, g) {
+    if (!(g in head)) head[g] = globhead(g)
+    if (index(p, head[g]) != 1) return 0
+    if (!(g in re)) re[g] = globre(g)
+    return p ~ re[g]
 }
 function lit(c) {
     if (c == "") return ""
@@ -1737,7 +1727,7 @@ run_match() {
         !body && $0 == "\001" { body = 1; next }
         !body { globrow($0); next }
         $0 != "" {
-            for (i = 1; i <= n; i++) if (!(key[i] in hit) && $0 ~ re[i]) hit[key[i]] = 1
+            for (i = 1; i <= n; i++) if (!(key[i] in hit) && covered($0, glob[i])) hit[key[i]] = 1
         }
         END { for (i = 1; i <= n; i++) if (key[i] in hit) { print key[i]; delete hit[key[i]] } }
     '
@@ -2269,21 +2259,6 @@ sdlc_manifest() { # $1 = top
     sdlc_manifest_rows "$1" | sdlc_manifest_safe "$1"
 }
 
-# The one enumerator: every spec unit as `slug<TAB>kind`, native files first,
-# then source-backed units. Native-only consumers (renumber, the style flags)
-# keep using each_spec on purpose: those must never see a source row.
-each_unit() { # $1 = root, $2 = "native" | "source" (default: both)
-    if [ "${2:-}" != source ]; then
-        for _eu in "$1/$ZAVET_DIR"/specs/*.md; do
-            [ -e "$_eu" ] || continue
-            _eun=${_eu##*/}
-            printf '%s\tzavet\n' "${_eun%.md}"
-        done
-    fi
-    [ "${2:-}" = native ] && return 0
-    sdlc_manifest "$1" | awk -F '\t' '$1 == "U" { print $2 "\t" $3 }'
-}
-
 # Drop the units that can never be shown (stdin = manifest): an archive-variant
 # unit parses to `archived` or `unresolved`, both hidden by the views that call
 # this, so its files are never read. A slug already seen is dropped too, so a
@@ -2781,13 +2756,13 @@ sdlc_parse() { # $1 = parse (0|1), $2 = text (0|1); stdin = manifest; cwd = top
 # Modes (stdin = stream):
 #   json     one JSON object per unit (`zavet specs --json`)
 #   paths    slug<TAB>glob: declared globs verbatim, accreted paths escaped
-#            for `case` matching. Source units only.
+#            so they match only themselves (globesc). Source units only.
 #   audit    advisory drift rows for source units
 #   anchors  slug<TAB>path of every file of each live source unit
 #   tsv      slug<TAB>origin<TAB>confidence<TAB>date<TAB>title (source units)
 #   ctx      slug<TAB>title<TAB>done<TAB>total for units still open
 sdlc_emit() { # $1 mode, $2 text (0|1), $3 hist file, $4 oid file, $5 accretion file
-    awk -v mode="$1" -v text="$2" -v histf="${3:-}" -v oidf="${4:-}" -v accf="${5:-}" "$ZAVET_AWK_JSON"'
+    awk -v mode="$1" -v text="$2" -v histf="${3:-}" -v oidf="${4:-}" -v accf="${5:-}" "$ZAVET_AWK_JSON$ZAVET_AWK_GLOB"'
     BEGIN {
         FS = "\t"
         jinit()
@@ -2820,15 +2795,6 @@ sdlc_emit() { # $1 mode, $2 text (0|1), $3 hist file, $4 oid file, $5 accretion 
         if (p == ".zavet" || index(p, ".zavet/") == 1) return 1
         for (r = 1; r <= nroots; r++) if (p == roots[r] || index(p, roots[r] "/") == 1) return 1
         return 0
-    }
-    function globesc(p,   out, i, c) {
-        out = ""
-        for (i = 1; i <= length(p); i++) {
-            c = substr(p, i, 1)
-            if (c == BS || c == "[" || c == "]" || c == "*" || c == "?") out = out BS
-            out = out c
-        }
-        return out
     }
     # The document body only: YAML frontmatter is metadata the row already
     # carries in structured form, and may hold personal fields (assignee,
@@ -3349,7 +3315,7 @@ sdlc_source_tsv() { # $1 = top
 }
 
 # slug<TAB>glob for every source unit: declared globs verbatim plus the paths
-# accreted from `Spec:` trailers, escaped so `case` matches them literally.
+# accreted from `Spec:` trailers, escaped so they match only themselves.
 sdlc_source_paths() { # $1 = top
     _sp_m=$(sdlc_manifest "$1")
     [ -n "$_sp_m" ] || return 0
@@ -3360,22 +3326,72 @@ sdlc_source_paths() { # $1 = top
     sdlc_acc_release
 }
 
-# One `<row>\t<name>\t<n>\t<short sha>` line when n > 0 commits landed since
-# commit $4 on the pathspecs after `--`. Everything between $4 and `--` goes to
-# `git log` as is (the source-unit form filters out commits that cite the unit).
-# Prints nothing otherwise; always succeeds. Report-only: a git failure counts 0.
-stale_row() { # $1 = root, $2 = row name, $3 = id, $4 = last sha, [log args] -- pathspec...
-    _sr_root=$1
-    _sr_row=$2
-    _sr_id=$3
-    _sr_last=$4
-    shift 4
-    _sr_n=$(git -C "$_sr_root" log --format=%H "$_sr_last..HEAD" "$@" 2>/dev/null | wc -l)
-    _sr_n=$((_sr_n + 0))
-    if [ "$_sr_n" -gt 0 ]; then
-        printf '%s\t%s\t%s\t%s\n' "$_sr_row" "$_sr_id" "$_sr_n" "$(git -C "$_sr_root" rev-parse --short "$_sr_last")"
-    fi
-    return 0
+# `<row><TAB><name><TAB><n><TAB><since><TAB><latest>` for every record on stdin
+# whose covered paths were touched by n > 0 commits since its own last one.
+# <latest> names up to five of them, newest first. stdin is
+# `<row><TAB><name><TAB><last sha><TAB><its short form>`, $2 the globs as
+# `<row><TAB><name><TAB><glob>`, and $3 commits not to count, `<name><TAB><sha>`.
+# Report-only: a git failure counts 0.
+#
+# What a commit touched is decided by commit_matches, the matcher `zavet check`
+# uses. Handing the patterns to git as `:(glob)` pathspecs instead reads them in
+# a second dialect: `[id]` is a character class there, one `*` stops at a "/",
+# and a bare directory name covers its contents. So one walk lists the files of
+# every commit any record could count, and the parents it prints tell which of
+# them each record already had. A merge counts only for files it changed itself,
+# such as a conflict it resolved: the commits it brings in are counted themselves.
+stale_rows() { # $1 = root, $2 = globs, $3 = commits not to count (optional)
+    _st_recs=$(cat)
+    [ -n "$_st_recs" ] || return 0
+    # Where the oldest range starts. Histories with no common commit print
+    # nothing here, and the walk then covers all of HEAD.
+    # shellcheck disable=SC2046 # one sha per word
+    _st_base=$(git -C "$1" merge-base --octopus $(printf '%s\n' "$_st_recs" | cut -f 3 | sort -u) 2>/dev/null)
+    _st_walk=$(git -C "$1" log --format='%H %h %P' HEAD ${_st_base:+"^$_st_base"} -- 2>/dev/null)
+    # A record travels as its line number, so a name may hold anything.
+    _st_globs=$(printf '%s\n\001\n%s\n' "$_st_recs" "$2" | awk -F '\t' '
+        !body && $0 == "\001" { body = 1; next }
+        !body { nr[$1, $2] = NR; next }
+        ($1, $2) in nr { print nr[$1, $2] "\t" $3 }
+    ')
+    {
+        printf '%s\n\001\n%s\n\001\n%s\n\001\n' "$_st_recs" "$_st_walk" "${3:-}"
+        printf '%s\n' "$_st_walk" | cut -d ' ' -f 1 | commit_matches "$_st_globs" "" --root
+    } | awk -F '\t' '
+        # Mark every commit that a already had: itself and all its ancestors.
+        function reach(a,    todo, top, i, m, p) {
+            todo[top = 1] = a
+            while (top > 0) {
+                a = todo[top--]
+                if (!(a in parents) || had[a] == mark) continue
+                had[a] = mark
+                m = split(parents[a], p, " ")
+                for (i = 1; i <= m; i++) todo[++top] = p[i]
+            }
+        }
+        $0 == "\001" { part++; next }
+        !part { rec[++n] = $1 "\t" $2; name[n] = $2; last[n] = $3; since[n] = $4; next }
+        part == 1 { split($0, w, " "); short[w[1]] = w[2]; parents[w[1]] = substr($0, length(w[1] w[2]) + 3); next }
+        part == 2 { skip[$1, $2] = 1; next }
+        { m = split($2, r, " "); for (i = 1; i <= m; i++) hit[r[i], ++hits[r[i]]] = $1 }
+        END {
+            # Records that last changed together share one look at the ancestors.
+            for (i = 1; i <= n; i++) if (i in hits) same[last[i]] = same[last[i]] " " i
+            for (mark in same) {
+                reach(mark)
+                m = split(same[mark], r, " ")
+                for (j = 1; j <= m; j++) {
+                    i = r[j]
+                    for (x = 1; x <= hits[i]; x++) {
+                        sha = hit[i, x]
+                        if (had[sha] == mark || (name[i], sha) in skip) continue
+                        if (++count[i] <= 5) latest[i] = latest[i] (count[i] > 1 ? " " : "") short[sha]
+                    }
+                }
+            }
+            for (i = 1; i <= n; i++) if (count[i]) print rec[i] "\t" count[i] "\t" since[i] "\t" latest[i]
+        }
+    '
 }
 
 # The `audit` rows for source units: the advisory drift classes, plus
@@ -3396,31 +3412,29 @@ sdlc_audit() { # $1 = root
     _au_nl='
 '
     _au_old=$IFS
-    awk -F '\t' '!s[$1]++ { print $1 }' "$_au_tmp/anchors" >"$_au_tmp/slugs"
-    while IFS= read -r _au_slug; do
-        # The spec files' last commit, then every commit since that touched a
-        # path this unit covers and does NOT cite it: the framework's files are
-        # the prior commitment, so a citing commit is the unit working as
-        # intended, not drift.
-        IFS=$_au_nl
-        set -f
-        # shellcheck disable=SC2046
-        set -- $(awk -F '\t' -v s="$_au_slug" '$1 == s { print ":(literal)" $2 }' "$_au_tmp/anchors")
-        set +f
-        IFS=$_au_old
-        _au_last=$(git -C "$_au_root" log -1 --format=%H -- "$@" 2>/dev/null)
-        [ -n "$_au_last" ] || continue
-        IFS=$_au_nl
-        set -f
-        # shellcheck disable=SC2046
-        set -- $(awk -F '\t' -v s="$_au_slug" '$1 == s { print ":(glob)" $2 }' "$_au_tmp/paths")
-        set +f
-        IFS=$_au_old
-        [ $# -gt 0 ] || continue
-        _au_re=$(printf '%s' "$_au_slug" | sed 's/[].[^$*+?(){}|\\]/\\&/g')
-        stale_row "$_au_root" stale-spec "$_au_slug" "$_au_last" -E --invert-grep \
-            --grep="^Spec:[[:space:]]*(.*,[[:space:]]*)?$_au_re([[:space:],]|\$)" -- "$@"
-    done <"$_au_tmp/slugs"
+    # A source-backed unit (<kind>:<id>): the framework's files are the prior
+    # commitment, so a commit citing it is the unit working as intended, not drift.
+    _au_cited=$(git -C "$_au_root" log --format='%x02%H%n%B' -E --grep='^Spec:' 2>/dev/null | awk '
+        substr($0, 1, 1) == "\002" { sha = substr($0, 2); next }
+        sub(/^Spec:/, "") {
+            m = split($0, c, ",")
+            for (i = 1; i <= m; i++) if (split(c[i], id, /[[:space:]]+/) > 0) print (id[1] == "" ? id[2] : id[1]) "\t" sha
+        }
+    ')
+    # Only units that cover something can go stale. Each anchors on the last
+    # commit of its own files.
+    awk -F '\t' 'NR == FNR { cov[$1] = 1; next } $1 in cov && !s[$1]++ { print $1 }' "$_au_tmp/paths" "$_au_tmp/anchors" |
+        while IFS= read -r _au_slug; do
+            IFS=$_au_nl
+            set -f
+            # shellcheck disable=SC2046
+            set -- $(awk -F '\t' -v s="$_au_slug" '$1 == s { print ":(literal)" $2 }' "$_au_tmp/anchors")
+            set +f
+            IFS=$_au_old
+            _au_last=$(git -C "$_au_root" log -1 --format='%H%x09%h' -- "$@" 2>/dev/null)
+            [ -z "$_au_last" ] || printf 'stale-spec\t%s\t%s\n' "$_au_slug" "$_au_last"
+        done |
+        stale_rows "$_au_root" "$(awk '{ print "stale-spec\t" $0 }' "$_au_tmp/paths")" "$_au_cited"
     rm -rf "$_au_tmp"
 }
 
@@ -4244,9 +4258,11 @@ check_tree() { # $1 = root
 # left out. One git process and one awk for the whole range.
 #
 # quotepath off: git otherwise prints a non-ASCII path in quotes with octal
-# escapes, no glob matches that, and the commit walks past its guard.
-commit_matches() { # $1 = guards table, $2 = spec paths table
-    git -c core.quotepath=false diff-tree --stdin -r --name-only --format='%x02%H' | {
+# escapes, no glob matches that, and the commit walks past its guard. -c lists a
+# merge with the files that differ from every parent; plain diff-tree skips it. It
+# also lists nothing for a commit without a parent, unless $3 is --root.
+commit_matches() { # $1 = guards table, $2 = spec paths table, $3 = --root (optional)
+    git -c core.quotepath=false diff-tree --stdin ${3:+"$3"} -c -r --name-only --format='%x02%H' | {
         printf '%s\n\001\n%s\n\001\n' "$1" "$2"
         cat
     } | awk "$ZAVET_AWK_GLOB"'
@@ -4263,7 +4279,16 @@ commit_matches() { # $1 = guards table, $2 = spec paths table
         part < 2 && $0 == "\001" { part++; next }
         part < 2 { if (globrow($0)) tab[n] = part + 1; next }
         substr($0, 1, 1) == "\002" { emit(); sha = substr($0, 2); next }
-        $0 != "" { for (i = 1; i <= n; i++) if (hit[i] != sha && $0 ~ re[i]) hit[i] = sha }
+        # The same files come back commit after commit: match each path once.
+        $0 != "" {
+            if (!($0 in rows)) {
+                list = ""
+                for (i = 1; i <= n; i++) if (covered($0, glob[i])) list = list " " i
+                rows[$0] = list
+            }
+            m = split(rows[$0], r, " ")
+            for (i = 1; i <= m; i++) hit[r[i]] = sha
+        }
         END { emit() }
     '
 }
@@ -4702,19 +4727,17 @@ cmd_decision_path() {
 # Report-only knowledge health sweep — deterministic facts as type-tagged
 # TSV; /zavet:audit interprets them, this prints and judges nothing.
 #
-#   stale-spec<TAB>slug<TAB>n-commits<TAB>since-sha7
-#   stale-decision<TAB>id<TAB>n-commits<TAB>since-sha7
+#   stale-spec<TAB>slug<TAB>n-commits<TAB>since-sha7<TAB>latest-sha7s
+#   stale-decision<TAB>id<TAB>n-commits<TAB>since-sha7<TAB>latest-sha7s
 #   guard-pressure<TAB>id<TAB>glob<TAB>files-matched<TAB>total-tracked
 #
 # Staleness anchors on the record FILE's last commit — the same last_commit
 # semantics the dira daemon uses for wiki badges — never on the
-# self-reported `date:`. Stale counting walks git with `:(glob)` pathspecs
-# (daemon parity); guard pressure counts tracked files through
-# run_match (hook parity) — each check mirrors the consumer
-# it feeds.
+# self-reported `date:`. Stale counting and guard pressure both read a pattern
+# through ZAVET_AWK_GLOB, so a row here means what the hooks and `zavet check`
+# would say about the same path.
 cmd_audit() {
     root=$(zavet_root) || exit 1
-    tab=$(printf '\t')
     guards_table=$(cmd_guards)
     specs_table=$(cmd_spec_paths)
     checks_table=$(cmd_checks)
@@ -4771,25 +4794,32 @@ cmd_audit() {
         END { flush(); printf "%s%s%s", unc, long, style }
     ' - "$@"
 
-    # The last commit of every record, from one walk of the history.
-    last_table=$(git -C "$root" -c core.quotepath=false log --format='%x02%H' --name-only -- "$ZAVET_DIR/decisions" "$ZAVET_DIR/specs" |
+    # The last commit of every record, full and short, from one walk of the history.
+    last_table=$(git -C "$root" -c core.quotepath=false log --format='%x02%H%x09%h' --name-only -- "$ZAVET_DIR/decisions" "$ZAVET_DIR/specs" |
         awk 'substr($0, 1, 1) == "\002" { sha = substr($0, 2); next } $0 != "" && !($0 in seen) { seen[$0] = 1; print $0 "\t" sha }')
 
-    # --- stale specs: commits touching a spec's paths since the spec file
-    # itself last changed. Never-committed specs are skipped (fresh).
-    each_unit "$root" native | while IFS="$tab" read -r slug _; do
-        [ -n "$slug" ] || continue
-        last=$(printf '%s\n' "$last_table" | awk -F '\t' -v p="$ZAVET_DIR/specs/$slug.md" '$1 == p { print $2; exit }')
-        [ -n "$last" ] || continue
-        set --
-        while IFS="$tab" read -r s g; do
-            [ "$s" = "$slug" ] && [ -n "$g" ] && set -- "$@" ":(glob)$g"
-        done <<EOF
-$specs_table
-EOF
-        [ $# -gt 0 ] || continue
-        stale_row "$root" stale-spec "$slug" "$last" -- "$@"
-    done
+    # --- staleness: commits touching what a record covers since the record file
+    # itself last changed. For a decision that is where code-vs-decision drift
+    # lives. Never-committed records are skipped (fresh).
+    stale=$(
+        {
+            printf '%s\n\001\n%s\n\001\n' "$last_table" "$specs_table"
+            lineage_table "$root"
+        } | awk -F '\t' -v dir="$ZAVET_DIR/specs/" '
+            $0 == "\001" { part++; next }
+            !part { last[$1] = $2 "\t" $3; next }
+            part == 1 { p = dir $1 ".md"; if (p in last && !seen[$1]++) print "stale-spec\t" $1 "\t" last[p]; next }
+            # Two records claiming one id are a merge accident that `zavet check`
+            # fails on. Their guards cannot be told apart, so neither is counted.
+            { order[++n] = $1; claims[$1]++ }
+            $2 == "active" && $6 != "-" && $5 in last { at[$1] = last[$5] }
+            END { for (i = 1; i <= n; i++) if (claims[order[i]] == 1 && order[i] in at) print "stale-decision\t" order[i] "\t" at[order[i]] }
+        ' | stale_rows "$root" "$(printf '%s\n\001\n%s\n' "$specs_table" "$guards_table" | awk '
+            $0 == "\001" { body = 1; next }
+            { print (body ? "stale-decision" : "stale-spec") "\t" $0 }
+        ')"
+    )
+    printf '%s\n' "$stale" | grep '^stale-spec' || :
 
     # --- source-backed specs: the same stale-spec row anchored on the unit's own
     # files, plus the advisory drift classes. Native specs never reach here.
@@ -4841,29 +4871,14 @@ EOF
 
     [ -n "$guards_table" ] || return 0
 
-    # --- stale decisions: commits touching a decision's guard globs since
-    # the record file last changed — where code-vs-decision drift lives.
-    ids=$(printf '%s\n' "$guards_table" | awk -F '\t' '!seen[$1]++ { print $1 }')
-    for id in $ids; do
-        rel=$(cmd_decision_path "$id" 2>/dev/null) || continue
-        last=$(printf '%s\n' "$last_table" | awk -F '\t' -v p="$rel" '$1 == p { print $2; exit }')
-        [ -n "$last" ] || continue
-        set --
-        while IFS="$tab" read -r i g; do
-            [ "$i" = "$id" ] && [ -n "$g" ] && set -- "$@" ":(glob)$g"
-        done <<EOF
-$guards_table
-EOF
-        [ $# -gt 0 ] || continue
-        stale_row "$root" stale-decision "$id" "$last" -- "$@"
-    done
+    printf '%s\n' "$stale" | grep '^stale-decision' || :
 
     # --- guard pressure: how many tracked files each active guard glob
     # covers right now. No threshold here — the agent judges breadth.
     { printf '%s\n\001\n' "$guards_table"; git -C "$root" -c core.quotepath=false ls-files; } | awk "$ZAVET_AWK_GLOB"'
         !body && $0 == "\001" { body = 1; next }
         !body { globrow($0); next }
-        { total++; for (i = 1; i <= n; i++) if ($0 ~ re[i]) hits[i]++ }
+        { total++; for (i = 1; i <= n; i++) if (covered($0, glob[i])) hits[i]++ }
         END { for (i = 1; i <= n; i++) print "guard-pressure\t" key[i] "\t" glob[i] "\t" hits[i] + 0 "\t" total + 0 }
     '
 }
@@ -5154,10 +5169,10 @@ ctx_decisions() { # $1 = root, $2 = byte budget (default: the session one), $3 =
     # the vendored copy.
     _cli=zavet
     [ "${3:-}" != file ] || _cli=$ZAVET_BIN_REL
-    lineage_table "$1" | awk -F '\t' '
+    lineage_table "$1" | awk -F '\t' "$ZAVET_AWK_GLOB"'
         function area(g,    n, a, i, out) {
             if (g == "-") return "whole repo"
-            sub(/\001.*$/, "", g); sub(/[*?[].*$/, "", g); sub(/\/?[^\/]*$/, "", g)
+            sub(/\001.*$/, "", g); g = globhead(g); sub(/\/?[^\/]*$/, "", g)
             if (g == "") return "repo root"
             n = split(g, a, "/"); out = a[1]
             for (i = 2; i <= n && i <= 3; i++) out = out "/" a[i]
@@ -5482,7 +5497,7 @@ cmd_search() {
             old[c[5]] = (c[2] == "superseded")
             if (np > 0 && c[2] == "active") {
                 m = split(c[6], g, "\001")
-                for (i = 1; i <= m; i++) { x = globre(g[i]); for (j = 1; j <= np; j++) if (file[j] ~ x) guards[c[5]] = 1 }
+                for (i = 1; i <= m; i++) for (j = 1; j <= np; j++) if (covered(file[j], g[i])) guards[c[5]] = 1
             }
             next
         }
@@ -5536,13 +5551,12 @@ cmd_area() {
         cmd_spec_paths
         printf '\001\n%s\n' "$_specs"
     } | ZAVET_REL=$_path awk -F '\t' "$ZAVET_AWK_GLOB"'
-        function covers(g,    b, x, i) {
+        function covers(g,    h, i) {
             if (rel == ".") return 1
-            x = globre(g)
-            if (rel ~ x) return 1
-            b = g; sub(/[*?[].*$/, "", b)
-            if (index(b, rel "/") == 1) return 1
-            for (i = 1; i <= nf; i++) if (file[i] ~ x) return 1
+            h = globhead(g)
+            if (index(h, rel "/") == 1 || covered(rel, g)) return 1
+            if (index(rel "/", h) != 1) return 0
+            for (i = 1; i <= nf; i++) if (covered(file[i], g)) return 1
             return 0
         }
         BEGIN { rel = ENVIRON["ZAVET_REL"] }
@@ -5645,12 +5659,9 @@ hook_state() { # $1 = kind
 guard_rows() { # $1 = root, $2 = repo-relative path
     lineage_table "$1" | ZAVET_REL=$2 awk -F '\t' "$ZAVET_AWK_GLOB"'
         BEGIN { rel = ENVIRON["ZAVET_REL"] }
-        # The literal start of a glob rules out nearly all of them, for less
-        # than it costs to build the regex.
-        function near(g) { sub(/[*?[\\].*$/, "", g); return index(rel, g) == 1 }
         $2 == "active" && $6 != "-" {
             m = split($6, g, "\001")
-            for (i = 1; i <= m; i++) if (near(g[i]) && rel ~ globre(g[i])) { print; next }
+            for (i = 1; i <= m; i++) if (covered(rel, g[i])) { print; next }
         }
     '
 }

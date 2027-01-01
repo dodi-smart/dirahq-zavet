@@ -87,8 +87,9 @@ All flows:
     never a moral about it.
   - Keep Why to the constraint itself. Cut the scene-setting.
 - Frontmatter exactly per the template: `title`, `version`, `origin`,
-  `verified`, `confidence`, `date` (today), `paths` (git pathspecs, as narrow
-  as honest), optional `decisions:` list.
+  `verified`, `confidence`, `date` (today), `paths` (path globs, read like
+  a decision's guards; folder names with brackets such as `app/[id]/` go in as
+  they are; as narrow as honest), optional `decisions:` list.
 - Reference the decisions that shaped the feature — `decisions: [<ID>]`
   and/or inline D-refs in the body; both auto-link when dira captures the
   spec. Link from the spec, never by editing decision records.
