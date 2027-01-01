@@ -1377,6 +1377,111 @@ for marker in '"beforeShellExecution"' '"preToolUse"' \
     fi
 done
 
+# REGRESSION: `.cursor/hooks.json` is shared with other tools, and zavet used to
+# write the whole file, so an update deleted every hook it had not written. Plain
+# `adapters` even did it to a repo that never asked zavet for Cursor support.
+RS="$TMP/adapters-cursor-shared"
+new_repo "$RS"
+cp "$ROOT/templates/RULES.md" "$RS/.zavet/RULES.md"
+mkdir -p "$RS/.cursor"
+cat >"$TMP/cursor-foreign.json" <<'EOF'
+{
+    "hooks": {
+        "beforeShellExecution": [ { "command": "sh other/hook.sh", "timeout": 5 } ],
+        "stop": [ { "command": "sh other/hook.sh" } ]
+    },
+    "version": 1
+}
+EOF
+cp "$TMP/cursor-foreign.json" "$RS/.cursor/hooks.json"
+(cd "$RS" && sh "$Z" adapters) >/dev/null 2>&1
+assert_eq "adapters exits 0 beside another tool's Cursor hooks" "0" "$?"
+assert_file "plain adapters leaves another tool's Cursor hooks alone" "$TMP/cursor-foreign.json" "$RS/.cursor/hooks.json"
+(cd "$RS" && sh "$Z" adapters --check) >/dev/null 2>&1
+assert_eq "adapters --check does not call another tool's Cursor hooks stale" "0" "$?"
+
+# Merging needs jq. Without it the file is left alone, never overwritten.
+NOJQ="$TMP/nojq-bin"
+mkdir -p "$NOJQ"
+for t in sh git awk sed grep cat cmp diff mkdir mv rm chmod cp dirname basename tr sort uniq \
+    head tail cut wc date ls env find; do
+    ln -s "$(command -v "$t")" "$NOJQ/$t"
+done
+(cd "$RS" && PATH="$NOJQ" sh "$Z" adapters --cursor) >"$TMP/cursor-nojq.out" 2>&1
+assert_eq "adapters --cursor fails when it cannot merge without jq" "1" "$?"
+assert_file "and leaves the shared file as it was" "$TMP/cursor-foreign.json" "$RS/.cursor/hooks.json"
+if grep -qF '.cursor/hooks.json left as it is' "$TMP/cursor-nojq.out"; then
+    pass "and says so"
+else
+    fail "and says so"
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+    printf 'skip cursor hook merge (no jq)\n'
+else
+    (cd "$RS" && sh "$Z" adapters --cursor) >/dev/null 2>&1
+    assert_eq "adapters --cursor merges into a shared file" \
+        '{"hooks":{"beforeShellExecution":[{"command":"sh other/hook.sh","timeout":5},{"command":".zavet/bin/zavet hook guard-commit --flavor cursor"}],"stop":[{"command":"sh other/hook.sh"}],"preToolUse":[{"command":".zavet/bin/zavet hook guard-edit --flavor cursor"}]},"version":1}' \
+        "$(jq -c . "$RS/.cursor/hooks.json")"
+
+    # Another tool may reformat or reorder the file. That is not drift.
+    jq -S --tab . "$RS/.cursor/hooks.json" >"$TMP/cursor-merged.json"
+    cp "$TMP/cursor-merged.json" "$RS/.cursor/hooks.json"
+    (cd "$RS" && sh "$Z" adapters --check) >/dev/null 2>&1
+    assert_eq "adapters --check accepts the merged file in any formatting" "0" "$?"
+    (cd "$RS" && sh "$Z" adapters) >/dev/null 2>&1
+    assert_file "and adapters does not rewrite it" "$TMP/cursor-merged.json" "$RS/.cursor/hooks.json"
+    (cd "$RS" && PATH="$NOJQ" sh "$Z" adapters --check) >/dev/null 2>&1
+    assert_eq "and a machine without jq agrees" "0" "$?"
+
+    # One of zavet's two hooks gone: drift, and plain `adapters` puts it back.
+    jq 'del(.hooks.preToolUse)' "$TMP/cursor-merged.json" >"$RS/.cursor/hooks.json"
+    (cd "$RS" && sh "$Z" adapters --check) >/dev/null 2>&1
+    assert_eq "a missing zavet Cursor hook is drift" "1" "$?"
+    (cd "$RS" && sh "$Z" adapters) >/dev/null 2>&1
+    assert_eq "and adapters restores it" "$(jq -cS . "$TMP/cursor-merged.json")" "$(jq -cS . "$RS/.cursor/hooks.json")"
+
+    # A file zavet wrote, then extended by hand, loses its "do not edit" note only.
+    jq '.hooks.stop = [{command: "sh other/hook.sh"}]' "$RC/.cursor/hooks.json" >"$RS/.cursor/hooks.json"
+    (cd "$RS" && sh "$Z" adapters) >/dev/null 2>&1
+    assert_eq "hooks added to a generated file survive" "sh other/hook.sh null" \
+        "$(jq -r '"\(.hooks.stop[0].command) \(._generated)"' "$RS/.cursor/hooks.json")"
+
+    # The same hook spelled another way is the same hook, not a second one.
+    printf '{"_generated":"by other","version":1,"hooks":{"stop":[{"command":"x"}],"beforeShellExecution":[{"command":"./.zavet/bin/zavet hook guard-commit --flavor cursor","timeout":5}]}}\n' \
+        >"$RS/.cursor/hooks.json"
+    (cd "$RS" && sh "$Z" adapters) >/dev/null 2>&1
+    assert_eq "a zavet hook written with ./ is not added twice" "1 5 1" \
+        "$(jq -r '"\(.hooks.beforeShellExecution | length) \(.hooks.beforeShellExecution[0].timeout) \(.hooks.preToolUse | length)"' "$RS/.cursor/hooks.json")"
+    assert_eq "another tool's _generated note is kept" "by other" "$(jq -r ._generated "$RS/.cursor/hooks.json")"
+
+    # A linked file is written through the link.
+    printf '{"version":1,"hooks":{"stop":[{"command":"x"}]}}\n' >"$RS/shared-hooks.json"
+    rm -f "$RS/.cursor/hooks.json"
+    ln -s ../shared-hooks.json "$RS/.cursor/hooks.json"
+    (cd "$RS" && sh "$Z" adapters --cursor) >/dev/null 2>&1
+    assert_eq "a symlinked hooks file stays a link and its target gets the hooks" "link 3" \
+        "$([ -L "$RS/.cursor/hooks.json" ] && echo link) $(jq '[.hooks[][]] | length' "$RS/shared-hooks.json")"
+    rm -f "$RS/.cursor/hooks.json" "$RS/shared-hooks.json"
+
+    # A blank file holds nothing to keep, so it gets the hooks.
+    printf '\n' >"$RS/.cursor/hooks.json"
+    (cd "$RS" && sh "$Z" adapters --cursor) >/dev/null 2>&1
+    assert_eq "a blank hooks file gets both hooks" "2" "$(jq '[.hooks[][]] | length' "$RS/.cursor/hooks.json")"
+
+    # Not JSON: nothing is overwritten, and the other files are still written.
+    printf '{ "hooks": .zavet/bin/zavet hook \n' >"$TMP/cursor-broken.json"
+    cp "$TMP/cursor-broken.json" "$RS/.cursor/hooks.json"
+    rm -f "$RS/AGENTS.md"
+    (cd "$RS" && sh "$Z" adapters) >/dev/null 2>&1
+    assert_eq "adapters reports a Cursor file it cannot read" "1" "$?"
+    assert_file "and leaves it alone" "$TMP/cursor-broken.json" "$RS/.cursor/hooks.json"
+    assert_eq "and still writes the other files" "yes" "$([ -f "$RS/AGENTS.md" ] && echo yes)"
+fi
+cp "$RC/.cursor/hooks.json" "$TMP/cursor-own.json"
+(cd "$RC" && sh "$Z" adapters) >/dev/null 2>&1
+assert_file "a file only zavet wrote is unchanged by a second run" "$TMP/cursor-own.json" "$RC/.cursor/hooks.json"
+
 # REGRESSION: the git hooks must be EXECUTABLE and the rest readable, whatever
 # umask the caller has. `zavet adapters` chmods each generated file from a mode
 # column in its table — and the loop variable holding that mode was once named
