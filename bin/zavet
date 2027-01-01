@@ -4253,16 +4253,24 @@ check_tree() { # $1 = root
     return "$_ct"
 }
 
+# The names git lists, as they are on disk. Git prints a name in quotes, with
+# escapes, when it holds a quote or a backslash, or any non-ASCII character
+# unless core.quotepath is off. No glob matches that form, and the file walks
+# past its guard. In the C locale, because BSD sed stops at a byte that is not
+# valid UTF-8 and the files after it would be lost.
+unquote_paths() {
+    LC_ALL=C sed '/^"/{s/^"//;s/"$//;s/\\\(["\\]\)/\1/g;}'
+}
+
 # Which decisions and specs each commit on stdin touches: "sha<TAB>decision
 # ids<TAB>spec slugs", space separated, "-" for none, commits touching neither
 # left out. One git process and one awk for the whole range.
 #
-# quotepath off: git otherwise prints a non-ASCII path in quotes with octal
-# escapes, no glob matches that, and the commit walks past its guard. -c lists a
-# merge with the files that differ from every parent; plain diff-tree skips it. It
-# also lists nothing for a commit without a parent, unless $3 is --root.
+# -c lists a merge with the files that differ from every parent; plain diff-tree
+# skips it. It also lists nothing for a commit without a parent, unless $3 is
+# --root.
 commit_matches() { # $1 = guards table, $2 = spec paths table, $3 = --root (optional)
-    git -c core.quotepath=false diff-tree --stdin ${3:+"$3"} -c -r --name-only --format='%x02%H' | {
+    git -c core.quotepath=false diff-tree --stdin ${3:+"$3"} -c -r --name-only --format='%x02%H' | unquote_paths | {
         printf '%s\n\001\n%s\n\001\n' "$1" "$2"
         cat
     } | awk "$ZAVET_AWK_GLOB"'
@@ -4570,7 +4578,7 @@ cmd_gate() {
     top=$(repo_toplevel) || return 0
     [ -d "$top/$ZAVET_DIR" ] || return 0
     if [ "$have_paths" = 2 ]; then
-        staged=$(cd -- "$top" 2>/dev/null && git -c core.quotepath=false diff --cached --name-only 2>/dev/null)
+        staged=$(cd -- "$top" 2>/dev/null && git -c core.quotepath=false diff --cached --name-only 2>/dev/null | unquote_paths)
     fi
     [ -n "$staged" ] || return 0
 
@@ -4875,7 +4883,7 @@ cmd_audit() {
 
     # --- guard pressure: how many tracked files each active guard glob
     # covers right now. No threshold here — the agent judges breadth.
-    { printf '%s\n\001\n' "$guards_table"; git -C "$root" -c core.quotepath=false ls-files; } | awk "$ZAVET_AWK_GLOB"'
+    { printf '%s\n\001\n' "$guards_table"; git -C "$root" -c core.quotepath=false ls-files | unquote_paths; } | awk "$ZAVET_AWK_GLOB"'
         !body && $0 == "\001" { body = 1; next }
         !body { globrow($0); next }
         { total++; for (i = 1; i <= n; i++) if (covered($0, glob[i])) hits[i]++ }
